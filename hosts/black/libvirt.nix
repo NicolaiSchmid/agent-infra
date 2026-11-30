@@ -15,7 +15,9 @@
   atlasStateSize = "750G";
   imageDir = "/var/lib/libvirt/images";
   atlasRoot = "${imageDir}/atlas-root.raw";
-  atlasState = "${imageDir}/atlas-state.raw";
+  # XFS since 2026-12; atlas-state.raw (ext4) is gone. See
+  # runbooks/atlas-state-xfs-migration.md.
+  atlasState = "${imageDir}/atlas-state-xfs.raw";
   atlasMac = "52:54:00:0c:55:8e";
   atlasIp = "192.168.122.226";
   defaultNetworkXml = pkgs.writeText "libvirt-default-network.xml" ''
@@ -59,6 +61,7 @@
           <driver name='qemu' type='raw' cache='none' io='native' discard='unmap'/>
           <source file='${atlasState}'/>
           <target dev='vdb' bus='virtio'/>
+          <serial>agents-state-xfs</serial>
         </disk>
         <interface type='network'>
           <mac address='${atlasMac}'/>
