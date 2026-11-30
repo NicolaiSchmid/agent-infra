@@ -8,7 +8,7 @@ while systemctl is-active -q "$U"; do
   v=$(awk '/^some/{split($3,a,"=");print int(a[2])}' $F 2>/dev/null || echo 0)
   if [ "${v:-0}" -ge 30 ]; then hits=$((hits+1)); else hits=0; fi
   if [ $hits -ge 4 ]; then
-    echo "$(date -Is) watchdog: stopping $U, t3code io stall ${v}%" >> /root/migrate/presync.log
+    echo "$(date -Is) watchdog: stopping $U, t3code io stall ${v}%" >> /root/migrate/watchdog.log
     systemctl stop "$U"
   fi
   sleep 15
