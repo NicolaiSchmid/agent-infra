@@ -12,8 +12,7 @@ Two things keep atlas usable while agents build on it
   | top | `system.slice`, `user.slice` | 100 | |
   | top | `atlas.slice` (containers) | 20 | high 14G, max 16G, swap 4G |
   | in `atlas.slice` | `atlas-containers.slice` (docker.nix) | 100 | high 12G, max 16G |
-  | in `system.slice` | t3code, hermes, nginx, sshd, tailscaled(-t3code), tailscale-t3code-serve | 1000 (`io.bfq.weight` 181) | |
-  | in `system.slice` | `system-hermes.slice` (the Hermes container, docker.nix) | 1000 | |
+  | in `system.slice` | t3code, nginx, sshd, tailscaled(-t3code), tailscale-t3code-serve | 1000 (`io.bfq.weight` 181) | |
   | in `system.slice` | `atlas-build-sweep` | 10, idle I/O class | |
   | in `system.slice` | everything else | 100 | |
 

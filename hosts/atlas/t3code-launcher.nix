@@ -25,5 +25,4 @@ in {
       Restart = lib.mkForce "always";
     };
   };
-  systemd.services.hermes.serviceConfig.MemoryLow = "1G";
 }

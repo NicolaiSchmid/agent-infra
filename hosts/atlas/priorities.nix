@@ -1,4 +1,4 @@
-# Keep t3code, Hermes and the ways in (sshd, Tailscale) responsive when the
+# Keep t3code and the ways in (sshd, Tailscale) responsive when the
 # agents saturate atlas.
 #
 # atlas's virtio disks default to the "none" scheduler, which ignores I/O
@@ -12,7 +12,6 @@
 }: let
   interactive = [
     "t3code"
-    "hermes"
     "nginx"
     "sshd"
     "tailscaled"
