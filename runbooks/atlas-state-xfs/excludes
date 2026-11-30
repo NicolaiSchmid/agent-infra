@@ -14,3 +14,4 @@
 -p .turbo/
 # "-p" (perishable): kept on the new disk (preinstall.sh), but a directory
 # deleted on the old disk still gets deleted on the new one.
+- /t3code/runtime/db-backup/
