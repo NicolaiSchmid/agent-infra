@@ -3,7 +3,7 @@
 NixOS infrastructure for a portable, beefy agent workstation.
 
 This repo defines the machines that run Nicolai's long-lived AI coding setup:
-T3 Code, Codex, Claude, Hermes, GitHub auth/cache state, and the working
+T3 Code, Codex, Claude, GitHub auth/cache state, and the working
 directories those agents operate in.
 
 ## Shape
@@ -12,7 +12,6 @@ directories those agents operate in.
 black   Hetzner bare-metal host
   └─ atlas   NixOS VM for agent workloads
        ├─ t3code
-       ├─ hermes
        ├─ codex / claude
        └─ /srv/agents-state
 
@@ -42,8 +41,9 @@ which is set by hand (see `runbooks/forge.md`).
 
 - **Black** is the physical host.
 - **Atlas** is the only agent VM and runs all agent workloads.
-- **Domovoi** is the logical name of the Hermes assistant. It is not a separate
-  VM or server: the `hermes` Docker container runs inside Atlas.
+- **Domovoi** was the Hermes assistant that ran as a Docker container inside
+  Atlas. It was archived and removed on 2026-11-30; its data is in an offline
+  tarball (`hermes-atlas-2026-11-30.tar.zst`), not on Atlas's state disk.
 - Historical Tailscale devices named `domovoi` and `t3code` belong to the
   retired `one`/Domovoi environment. Current administration goes through
   `black`, `atlas`, and the dedicated `atlas-t3code` UI node.
@@ -51,7 +51,7 @@ which is set by hand (see `runbooks/forge.md`).
 ## What Lives Here
 
 - `hosts/black/` - bare-metal host, disks, libvirt, Atlas VM definition, network forwarding
-- `hosts/atlas/` - agent VM, state mounts, Tailscale nodes, T3/Hermes overrides
+- `hosts/atlas/` - agent VM, state mounts, Tailscale nodes, T3 overrides
 - `hosts/forge/` - macOS build host, T3 Code, and macOS runner foundations
 - `modules/keys.nix` - public SSH keys
 - `secrets/` - SOPS notes and encrypted runtime secrets
@@ -72,19 +72,7 @@ Important subtrees include:
 - `nicolai/` - user home, CLI auth, caches, shell config
 - `t3code/` - T3 Code base dir
 - `workspace/` - checked-out working repos and agent worktrees
-- `hermes/data/` - Hermes runtime data
 - `secrets/` - local secret material mounted into services
-
-Hermes is built from `NousResearch/hermes-agent` by `hermes-image.service` and
-runs as one `hermes-agent:latest` container under `hermes.service`. That
-container runs both the gateway and dashboard. Its shell backend connects to
-Atlas as `nicolai` over loopback SSH, so commands use Atlas's Nix-managed
-toolchain and workspace rather than the container filesystem.
-
-The dashboard listens on port `9119` inside Atlas. `hermes-serve.service` owns
-its intended Tailscale Serve route, but Serve configuration is mutable; confirm
-the live route with `ssh atlas 'tailscale serve status'` instead of assuming an
-old `domovoi` hostname still points to it.
 
 Atlas also includes a small `gh` wrapper for T3 Code that collapses repeated
 `gh pr list --head ...` polling into a per-repo REST cache. This keeps T3's PR
@@ -129,7 +117,7 @@ nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra#atlas --target-hos
 
 ## Operational Rule
 
-Do not casually restart `t3code`, Hermes, Codex, Claude, or their subprocesses.
+Do not casually restart `t3code`, Codex, Claude, or their subprocesses.
 They may be carrying active work. Config changes that affect service
 environment, PATH, or runtime mounts should be applied in a planned window.
 
@@ -164,8 +152,7 @@ For a quick topology and health check:
 
 ```bash
 ssh root@black 'virsh list --all'
-ssh atlas 'systemctl is-active t3code hermes hermes-serve'
-ssh atlas 'docker ps --filter name=hermes'
+ssh atlas 'systemctl is-active t3code'
 ```
 
 ## Runbooks

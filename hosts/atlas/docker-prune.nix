@@ -19,16 +19,8 @@
     name = "atlas-docker-prune";
     runtimeInputs = [docker pkgs.systemd];
     text = ''
-      # hermes runs with --rm: while it is down its image counts as unused,
-      # and rebuilding it takes long. Skip the image prune then. Its base
-      # images and build cache do go, so the next hermes restart rebuilds
-      # from scratch.
       docker volume prune --force
-      if systemctl is-active --quiet hermes; then
-        docker image prune --all --force --filter until=24h
-      else
-        echo "hermes is not running, keeping images"
-      fi
+      docker image prune --all --force --filter until=24h
       docker builder prune --force --filter until=24h
       docker system df
     '';
