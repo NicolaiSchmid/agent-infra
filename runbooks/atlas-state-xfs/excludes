@@ -1,0 +1,21 @@
+# rsync filter for the atlas state migration, relative to /srv/agents-state/.
+# Rebuildable or throwaway; reinstalled/refetched on the new disk.
++ /nicolai/.cache/tesseract-ocr/
+# Runtimes, not project dependencies: t3 needs its node_modules to start, and
+# eas-cli lives in .npm-global (lost in the 2026-12-01 run).
+- /t3code/runtime/db-backup/
++ /t3code/runtime/***
++ /nicolai/.npm-global/***
+- /nicolai/.cache/*
+- /tmp/*
+- /hermes/
+- /lost+found/
+- /nicolai/.local/share/pnpm/store/
+- /nicolai/.local/share/pnpm/package-manager-store/
+- /nicolai/.bun/install/cache/
+- /nicolai/.npm/
+-p node_modules/
+-p .next/
+-p .turbo/
+# "-p" (perishable): kept on the new disk (preinstall.sh), but a directory
+# deleted on the old disk still gets deleted on the new one.

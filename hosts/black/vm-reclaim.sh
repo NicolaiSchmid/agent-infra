@@ -5,7 +5,7 @@ state=${STATE_DIRECTORY:-/var/lib/atlas-vm-reclaim}
 mkdir -p "$state"
 exec 9>"$state/lock"
 flock -n 9 || exit 0
-images=(/var/lib/libvirt/images/atlas-state.raw /var/lib/libvirt/images/atlas-root.raw)
+images=(/var/lib/libvirt/images/atlas-state-xfs.raw /var/lib/libvirt/images/atlas-root.raw)
 index=0
 offset=0
 if [ -f "$state/cursor" ]; then read -r index offset < "$state/cursor"; fi

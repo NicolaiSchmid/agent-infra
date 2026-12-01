@@ -22,12 +22,8 @@ in {
       MemoryMax = "1G";
     };
   };
-  systemd.timers.atlas-vm-reclaim = {
-    wantedBy = ["timers.target"];
-    timerConfig = {
-      OnBootSec = "10min";
-      OnUnitInactiveSec = "5min";
-      AccuracySec = "1min";
-    };
-  };
+  # No timer since the XFS cutover (2026-12-01): with discard='ignore' (see
+  # libvirt.nix) guest trims no longer pin partly used extents, so there is
+  # nothing left to repack, and the repack itself stalled t3code. Run by hand:
+  # `systemctl start atlas-vm-reclaim`.
 }
