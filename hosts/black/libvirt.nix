@@ -33,13 +33,16 @@
       </ip>
     </network>
   '';
-  # Let Atlas return large unused ranges with its hourly fstrim. Keep the
-  # guest capacity bounded; host services also need space on this filesystem.
+  # discard='ignore' (since the XFS cutover, 2026-12-01): guest trims must not
+  # punch holes into the NOCOW images. On btrfs that pinned partly used extents
+  # (black filled up, 2026-10) and needed vm-reclaim repacks that stalled
+  # t3code. One iothread keeps Atlas's disk I/O off the QEMU main loop.
   atlasXml = pkgs.writeText "atlas.xml" ''
     <domain type='kvm'>
       <name>atlas</name>
       <memory unit='MiB'>${toString atlasMemoryMiB}</memory>
       <currentMemory unit='MiB'>${toString atlasCurrentMemoryMiB}</currentMemory>
+      <iothreads>1</iothreads>
       <vcpu placement='static'>${toString atlasVCpus}</vcpu>
       <os>
         <type arch='x86_64' machine='pc-q35-8.2'>hvm</type>
@@ -53,12 +56,12 @@
       <devices>
         <emulator>/run/libvirt/nix-emulators/qemu-system-x86_64</emulator>
         <disk type='file' device='disk'>
-          <driver name='qemu' type='raw' cache='none' io='native' discard='unmap'/>
+          <driver name='qemu' type='raw' cache='none' io='native' discard='ignore' iothread='1'/>
           <source file='${atlasRoot}'/>
           <target dev='vda' bus='virtio'/>
         </disk>
         <disk type='file' device='disk'>
-          <driver name='qemu' type='raw' cache='none' io='native' discard='unmap'/>
+          <driver name='qemu' type='raw' cache='none' io='native' discard='ignore' iothread='1'/>
           <source file='${atlasState}'/>
           <target dev='vdb' bus='virtio'/>
           <serial>agents-state-xfs</serial>
@@ -141,21 +144,20 @@ in {
         virsh define ${atlasXml}
       else
         # Updating the template alone never changes an existing domain.
-        # Preserve its other settings, including memory and device addresses.
-        # This changes only the next boot: a running QEMU keeps its discard
-        # mode. The running Atlas was switched to unmap live on 2026-11-18
-        # (QMP blockdev-reopen of both file nodes, VM paused about 0.1 s); a
-        # VM still on ignore needs that reopen or a full stop and start.
+        # Preserve its other settings, including memory and device addresses,
+        # and only enforce discard='ignore', the iothread and free page
+        # reporting. Like the template, this takes effect at the next cold
+        # start of Atlas (`virsh shutdown atlas` then `virsh start atlas`), not
+        # on a reboot from inside the guest.
         #
         # Free page reporting (2026-11-23): without it the balloon never hands
         # pages Atlas has freed back to black, so black counted ~39 GiB for a
-        # guest using ~17 GiB plus page cache. Like discard, it is a QEMU
-        # device property: it takes effect at the next cold start of Atlas
-        # (`virsh shutdown atlas` then `virsh start atlas`), not on a reboot
-        # from inside the guest. Page cache stays in the guest until Linux
-        # drops it; reporting returns only pages the guest has freed.
+        # guest using ~17 GiB plus page cache.
         virsh dumpxml atlas --inactive > /run/atlas-domain-discard.xml
-        sed -i "s/discard='ignore'/discard='unmap'/g" /run/atlas-domain-discard.xml
+        sed -i "s/discard='unmap'/discard='ignore'/g" /run/atlas-domain-discard.xml
+        grep -q "<iothreads>" /run/atlas-domain-discard.xml \
+          || sed -i "s|<vcpu |<iothreads>1</iothreads>\n  <vcpu |" /run/atlas-domain-discard.xml
+        sed -i "/iothread=/! s|\(<driver name='qemu' type='raw'[^/]*\)/>|\1 iothread='1'/>|" /run/atlas-domain-discard.xml
         grep -q "freePageReporting=" /run/atlas-domain-discard.xml \
           || sed -i "s/<memballoon model='virtio'>/<memballoon model='virtio' freePageReporting='on'>/" /run/atlas-domain-discard.xml
         virsh define /run/atlas-domain-discard.xml

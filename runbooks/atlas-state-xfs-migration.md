@@ -66,5 +66,39 @@ After (no downtime):
 2. When nothing is missing: `umount /mnt/state-old`, `virsh detach-disk atlas vdb
    --live --config`, delete `atlas-state.raw` on black.
 3. `grow-black.sh 750G` on black, `grow-atlas.sh` on atlas.
-4. At the next planned restart: one QEMU iothread per disk (without them, heavy
-   I/O on one disk stalls the others).
+4. ~~At the next planned restart: one QEMU iothread per disk~~ done at the
+   cutover; `libvirt.nix` now enforces `<iothreads>1</iothreads>`,
+   `iothread='1'` and `discard='ignore'` on every re-define.
+
+## How it actually ran (2026-12-01)
+
+The live pre-copy above was abandoned for a single offline window: atlas shut
+off, both images loop-mounted on black, everything copied there, one boot.
+
+1. Copy on black (atlas off): `rsync -aHAX --numeric-ids --inplace --delete
+   --filter="merge excludes"` from `/mnt/atlas-old` to `/mnt/atlas-new`;
+   worktrees seeded by reflink from a sibling checkout (`seed-worktrees.sh`).
+   Black's free space was the limit: the copy paused below a floor while
+   `black-offline-reclaim.sh` repacked the old image.
+2. `black-offline-cutover.sh`: final sync (9.4M files, 188 changed), checksum
+   check of secrets/Tailscale state (0 diffs), `switch-to-configuration boot`
+   of the prebuilt system inside the root image, old disk detached, iothread +
+   `discard='ignore'`. Atlas started separately (`START=1` does both).
+3. T3 upgrade staged with `stage-t3-upgrade.sh` while t3code was down; the
+   protocol-3 launcher backed up the DB, ran the trial and committed
+   0.1.14-nightly.20261130.5492 on first start.
+
+Lessons:
+
+- The `-p node_modules/` rule also stripped `t3code/runtime/versions/*/node_modules`
+  and `~/.npm-global` → t3code died with `MODULE_NOT_FOUND` and the upgrade rolled
+  back. Restored from the Nix store `t3-runtime-*` paths; `excludes` now keeps
+  both.
+- Repacking stops paying once `compsize` shows Disk Usage == Referenced. To free
+  black, `black-strip-old-image.sh` deleted the perishables (node_modules, caches,
+  stores) from the old image and fstrimmed it: black went from 12G to 107G free,
+  and the old image is still a rollback for everything that was copied.
+- Worktrees came over without `node_modules`; agents reinstall on next use.
+
+Left: delete `atlas-state.raw` once the XFS disk has proven itself, then grow the
+XFS image (`grow-black.sh 750G`, `grow-atlas.sh`).
