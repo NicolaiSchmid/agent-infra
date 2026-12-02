@@ -16,6 +16,8 @@ in {
     ./sops.nix
     ./phone-sbc.nix
     ./client-data.nix
+    # Needs Docker and Traefik from client-data.nix; its state stays outside it.
+    ./messages.nix
     ./hosted-runner.nix
     ./agent-source.nix
     ./tailnet-refuse.nix
