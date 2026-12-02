@@ -1,0 +1,190 @@
+# The personal-messages bridge host (hosts/black/messages.nix): a private,
+# non-federated Synapse on Postgres, mautrix-signal and mautrix-whatsapp.
+# Operations: runbooks/black-messages.md.
+#
+# Public through Traefik on MESSAGES_HOST, three path prefixes only: the
+# client API to Synapse, and each bridge's provisioning API under
+# /bridges/<network> with that prefix stripped. Nothing else is routed: no
+# /_synapse/admin, no federation, no appservice transactions. The host reaches
+# Synapse and both bridges on loopback ports for the operator CLI.
+#
+# Configuration is mounted read-only: Synapse's from the Nix store
+# (MESSAGES_SYNAPSE_CONFIG) plus a secrets overlay, the bridges' rendered with
+# their secrets by the unit into MESSAGES_RUN_DIR. The `messages.config`
+# labels carry the Nix store paths of the templates, so a changed template
+# recreates the container on the next switch.
+#
+# Logs go to the journal only (`journalctl CONTAINER_NAME=messages-<svc>-1`),
+# at info and above; no service writes a log file.
+name: messages
+
+x-logging: &logging
+  driver: journald
+  options:
+    tag: "{{.Name}}"
+
+x-limits: &limits
+  restart: unless-stopped
+  logging: *logging
+  security_opt:
+    - no-new-privileges:true
+  cgroup_parent: messages.slice
+  # Shed before atlas's qemu in a black-wide OOM, like the demo containers.
+  oom_score_adj: 1000
+
+services:
+  postgres:
+    <<: *limits
+    # postgres 18.7-alpine, by digest.
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_DB: synapse
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      # Synapse refuses a database whose collation is not C.
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C
+    command: [postgres, -c, shared_buffers=128MB, -c, max_connections=30]
+    volumes:
+      - ${MESSAGES_DATA_DIR:?}/postgres:/var/lib/postgresql
+      - ${MESSAGES_RUN_DIR:?}/postgres/password:/run/secrets/postgres-password:ro
+    networks:
+      internal:
+        aliases: [messages-postgres]
+    healthcheck:
+      test: [CMD, pg_isready, -U, synapse, -d, synapse]
+      interval: 10s
+      start_period: 30s
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 128
+
+  synapse:
+    <<: *limits
+    # Synapse v1.166.0, by digest. nixpkgs 26.05 carries 1.155.
+    image: ghcr.io/element-hq/synapse:v1.166.0@sha256:2cdc84f1de4687af89e4b7b1fe7b5f93e0ee7913243b63f79b05319cb6a8f525
+    user: "991:991"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: [run, --config-path, /config/homeserver.yaml, --config-path, /secrets/secrets.yaml]
+    volumes:
+      - ${MESSAGES_SYNAPSE_CONFIG:?}:/config/homeserver.yaml:ro
+      - ${MESSAGES_SYNAPSE_LOG_CONFIG:?}:/config/log.yaml:ro
+      - ${MESSAGES_RUN_DIR:?}/synapse:/secrets:ro
+      - ${MESSAGES_DATA_DIR:?}/synapse:/data
+    ports:
+      # Loopback, for the operator CLI (messages-admin) and its admin API.
+      - 127.0.0.1:${MESSAGES_SYNAPSE_PORT:?}:8008
+    networks:
+      internal:
+        aliases: [messages-synapse]
+      traefik-public: {}
+    labels:
+      - "messages.config=${MESSAGES_SYNAPSE_TEMPLATES:?}"
+      - "traefik.enable=true"
+      - "traefik.instance=main"
+      - "traefik.docker.network=traefik-public"
+      - "traefik.http.routers.messages-client.rule=Host(`${MESSAGES_HOST:?}`) && PathPrefix(`/_matrix/client/`)"
+      - "traefik.http.routers.messages-client.entrypoints=websecure"
+      - "traefik.http.routers.messages-client.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.messages-client.service=messages-synapse"
+      - "traefik.http.services.messages-synapse.loadbalancer.server.port=8008"
+    # The image's own healthcheck (curl on /health).
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 256
+
+  signal:
+    <<: *limits
+    # mautrix-signal v0.2611.0 (bridgev2), by digest. nixpkgs 26.05 carries
+    # 26.06; Signal changes its protocol without notice, so the bridge
+    # follows upstream releases rather than the NixOS channel.
+    image: dock.mau.dev/mautrix/signal:v0.2611.0@sha256:5e6e8f4a9b840e71484e330538a73994a8b31bc11a10054ef662971019bc2d2f
+    user: "1337:1337"
+    depends_on:
+      synapse:
+        condition: service_healthy
+    # -n: never write the merged config back (it is read-only).
+    command: [/usr/bin/mautrix-signal, -n, -c, /config/config.yaml]
+    volumes:
+      - ${MESSAGES_RUN_DIR:?}/signal/config.yaml:/config/config.yaml:ro
+      - ${MESSAGES_DATA_DIR:?}/signal:/data
+    ports:
+      - 127.0.0.1:${MESSAGES_SIGNAL_PORT:?}:29328
+    networks:
+      internal:
+        aliases: [messages-signal]
+      # Egress to Signal's servers, and Traefik's way in.
+      traefik-public: {}
+    labels:
+      - "messages.config=${MESSAGES_SIGNAL_TEMPLATE:?}"
+      - "traefik.enable=true"
+      - "traefik.instance=main"
+      - "traefik.docker.network=traefik-public"
+      - "traefik.http.routers.messages-signal.rule=Host(`${MESSAGES_HOST:?}`) && PathPrefix(`/bridges/signal/_matrix/provision/`)"
+      - "traefik.http.routers.messages-signal.entrypoints=websecure"
+      - "traefik.http.routers.messages-signal.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.messages-signal.middlewares=messages-signal-strip"
+      - "traefik.http.middlewares.messages-signal-strip.stripprefix.prefixes=/bridges/signal"
+      - "traefik.http.routers.messages-signal.service=messages-signal"
+      - "traefik.http.services.messages-signal.loadbalancer.server.port=29328"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:29328/_matrix/mau/live"]
+      interval: 10s
+      start_period: 30s
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+
+  whatsapp:
+    <<: *limits
+    # mautrix-whatsapp v0.2611.0 (bridgev2), by digest. WhatsApp rejects
+    # outdated web clients, so the bridge follows upstream releases.
+    image: dock.mau.dev/mautrix/whatsapp:v0.2611.0@sha256:0f44d561ea591072182ea99bebd463fa8acd0af8400eb3f9c88a90a8cc569805
+    user: "1337:1337"
+    depends_on:
+      synapse:
+        condition: service_healthy
+    command: [/usr/bin/mautrix-whatsapp, -n, -c, /config/config.yaml]
+    volumes:
+      - ${MESSAGES_RUN_DIR:?}/whatsapp/config.yaml:/config/config.yaml:ro
+      - ${MESSAGES_DATA_DIR:?}/whatsapp:/data
+    ports:
+      - 127.0.0.1:${MESSAGES_WHATSAPP_PORT:?}:29318
+    networks:
+      internal:
+        aliases: [messages-whatsapp]
+      traefik-public: {}
+    labels:
+      - "messages.config=${MESSAGES_WHATSAPP_TEMPLATE:?}"
+      - "traefik.enable=true"
+      - "traefik.instance=main"
+      - "traefik.docker.network=traefik-public"
+      - "traefik.http.routers.messages-whatsapp.rule=Host(`${MESSAGES_HOST:?}`) && PathPrefix(`/bridges/whatsapp/_matrix/provision/`)"
+      - "traefik.http.routers.messages-whatsapp.entrypoints=websecure"
+      - "traefik.http.routers.messages-whatsapp.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.messages-whatsapp.middlewares=messages-whatsapp-strip"
+      - "traefik.http.middlewares.messages-whatsapp-strip.stripprefix.prefixes=/bridges/whatsapp"
+      - "traefik.http.routers.messages-whatsapp.service=messages-whatsapp"
+      - "traefik.http.services.messages-whatsapp.loadbalancer.server.port=29318"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:29318/_matrix/mau/live"]
+      interval: 10s
+      start_period: 30s
+    # History sync decodes large protobuf batches; 60 MiB measured while
+    # syncing, the headroom is for media conversion (ffmpeg).
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+
+networks:
+  # Postgres, Synapse and the bridges' appservice traffic; no route out.
+  internal:
+    internal: true
+  traefik-public:
+    external: true

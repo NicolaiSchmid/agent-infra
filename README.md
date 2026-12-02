@@ -179,4 +179,5 @@ ssh atlas 'docker ps --filter name=hermes'
 - [Hosted workflow runner on black (E5)](runbooks/black-hosted-runner.md)
 - [Agent source, builder and artifact store on black (A1)](runbooks/black-agent-source.md)
 - [Hosted runner live acceptance, 2026-11-21](runbooks/hosted-runner-acceptance-2026-11-21.md)
+- [Personal messages on black (Synapse, Signal and WhatsApp bridges)](runbooks/black-messages.md)
 - [Secrets](secrets/README.md)
