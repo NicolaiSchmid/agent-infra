@@ -224,72 +224,72 @@
   # the file over its example config in memory).
   bridgeConfig = name: b:
     json "${name}-config.json" ({
-        inherit (b) network;
-        homeserver = {
-          address = "http://messages-synapse:8008";
-          domain = serverName;
-          software = "standard";
-        };
-        appservice = {
-          address = "http://messages-${name}:${toString b.port}";
-          public_address = null;
-          hostname = "0.0.0.0";
-          inherit (b) port;
-          id = name;
-          bot.username = "${name}bot";
-          # Matches the registration: no receipts or typing from Matrix.
-          ephemeral_events = false;
-          username_template = "${name}_{{.}}";
-        };
-        database = {
-          type = "sqlite3-fk-wal";
-          uri = "file:/data/mautrix-${name}.db?_txlock=immediate";
-        };
-        bridge = {
-          # The homeserver's own users may use the bridge, as users; nobody else, nobody as admin.
-          permissions.${serverName} = "user";
-        };
-        matrix = {
-          # No delivery receipts posted into Matrix rooms for bridged sends.
-          delivery_receipts = false;
-          # Not federated.
-          federate_rooms = false;
-        };
-        provisioning = {
-          # Only the shared secret (June) authenticates, never a Matrix token.
-          allow_matrix_auth = false;
-          debug_endpoints = false;
-        };
-        backfill = {
-          # History at link time, and catch-up after a restart.
-          enabled = true;
-          # Up to 1000 messages per chat at link time.
-          max_initial_messages = 1000;
-        };
-        encryption = {
-          # Off, so Synapse can search the rooms server-side; nothing is federated.
-          allow = false;
-          default = false;
-          require = false;
-        };
-        double_puppet = {
-          servers = {};
-          allow_discovery = false;
-          # secrets.<server name> = "as_token:<june token>", filled in on black.
-          secrets = {};
-        };
-        logging = {
-          # Info and above to stdout (the journal); no file writer, no message bodies.
-          min_level = "info";
-          writers = [
-            {
-              type = "stdout";
-              format = "json";
-            }
-          ];
-        };
-      }
-      // lib.optionalAttrs (b ? directMedia) {direct_media = b.directMedia;});
+      inherit (b) network;
+      homeserver = {
+        address = "http://messages-synapse:8008";
+        domain = serverName;
+        software = "standard";
+      };
+      appservice = {
+        address = "http://messages-${name}:${toString b.port}";
+        public_address = null;
+        hostname = "0.0.0.0";
+        inherit (b) port;
+        id = name;
+        bot.username = "${name}bot";
+        # Matches the registration: no receipts or typing from Matrix.
+        ephemeral_events = false;
+        username_template = "${name}_{{.}}";
+      };
+      database = {
+        type = "sqlite3-fk-wal";
+        uri = "file:/data/mautrix-${name}.db?_txlock=immediate";
+      };
+      bridge = {
+        # The homeserver's own users may use the bridge, as users; nobody else, nobody as admin.
+        permissions.${serverName} = "user";
+      };
+      matrix = {
+        # No delivery receipts posted into Matrix rooms for bridged sends.
+        delivery_receipts = false;
+        # Not federated.
+        federate_rooms = false;
+      };
+      provisioning = {
+        # Only the shared secret (June) authenticates, never a Matrix token.
+        allow_matrix_auth = false;
+        debug_endpoints = false;
+      };
+      backfill = {
+        # History at link time, and catch-up after a restart.
+        enabled = true;
+        # Up to 1000 messages per chat at link time.
+        max_initial_messages = 1000;
+      };
+      encryption = {
+        # Off, so Synapse can search the rooms server-side; nothing is federated.
+        allow = false;
+        default = false;
+        require = false;
+      };
+      double_puppet = {
+        servers = {};
+        allow_discovery = false;
+        # secrets.<server name> = "as_token:<june token>", filled in on black.
+        secrets = {};
+      };
+      logging = {
+        # Info and above to stdout (the journal); no file writer, no message bodies.
+        min_level = "info";
+        writers = [
+          {
+            type = "stdout";
+            format = "json";
+          }
+        ];
+      };
+    }
+    // lib.optionalAttrs (b ? directMedia) {direct_media = b.directMedia;});
 
   docker = "${config.virtualisation.docker.package}/bin/docker";
   # The gateway's routes; everything else answers 404. Docker's resolver
@@ -359,8 +359,9 @@
     MESSAGES_SIGNAL_PORT=${toString ports.signal}
     MESSAGES_WHATSAPP_PORT=${toString ports.whatsapp}
   '';
-  # convex.nix creates it too, whichever stack starts first.
-  ensureJuneNetwork = "${pkgs.bash}/bin/sh -c '${docker} network inspect ${juneNetwork} >/dev/null 2>&1 || ${docker} network create --internal ${juneNetwork} >/dev/null'";
+  # convex.nix creates it too, whichever stack starts first; a create that
+  # loses that race still finds the network.
+  ensureJuneNetwork = "${pkgs.bash}/bin/sh -c '${docker} network inspect ${juneNetwork} >/dev/null 2>&1 || ${docker} network create --internal ${juneNetwork} >/dev/null 2>&1 || ${docker} network inspect ${juneNetwork} >/dev/null'";
   compose = "${docker} compose --project-directory ${stateDir} -f ${./messages/compose.yaml} --env-file ${envFile}";
 
   # Secrets once, then every configuration file that carries one, owned by

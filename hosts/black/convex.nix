@@ -72,10 +72,11 @@
       # Compose merges these with the template's networks.
       networks = lib.genAttrs (privateNetworks name) (_: {});
     };
-  # The executor database networks are external to this project; on a fresh
-  # host or a first switch they may not exist yet (executor-db.nix creates
-  # them too).
-  ensureNetworks = name: map (net: "${pkgs.bash}/bin/sh -c '${docker} network inspect ${net} >/dev/null 2>&1 || ${docker} network create --internal ${net} >/dev/null'") (privateNetworks name);
+  # The executor database and messages networks are external to this
+  # project; on a fresh host or a first switch they may not exist yet
+  # (executor-db.nix and messages.nix create them too).
+  # A create that loses a race with the other stack still finds the network.
+  ensureNetworks = name: map (net: "${pkgs.bash}/bin/sh -c '${docker} network inspect ${net} >/dev/null 2>&1 || ${docker} network create --internal ${net} >/dev/null 2>&1 || ${docker} network inspect ${net} >/dev/null'") (privateNetworks name);
   overlayNetworks = name: lib.genAttrs (privateNetworks name) (_: {external = true;});
   overlay = name: d:
     lib.optionalString (overrides name d != {}) " -f ${pkgs.writeText "convex-${name}-overlay.json" (builtins.toJSON ({services.backend = overrides name d;} // lib.optionalAttrs (privateNetworks name != []) {networks = overlayNetworks name;}))}";
