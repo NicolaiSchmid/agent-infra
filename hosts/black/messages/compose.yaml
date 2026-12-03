@@ -2,10 +2,12 @@
 # non-federated Synapse on Postgres, mautrix-signal and mautrix-whatsapp.
 # Operations: runbooks/black-messages.md.
 #
-# Public through Traefik on MESSAGES_HOST, three path prefixes only: the
-# client API to Synapse, and each bridge's provisioning API under
-# /bridges/<network> with that prefix stripped. Nothing else is routed: no
-# /_synapse/admin, no federation, no appservice transactions. The host reaches
+# Public through Traefik on MESSAGES_HOST, these paths only: the client API
+# and the media upload (POST) to Synapse; the WhatsApp bridge's direct-media
+# downloads (GET, under its own media server name) to that bridge; and each
+# bridge's provisioning API under /bridges/<network> with that prefix
+# stripped. Nothing else is routed: no /_synapse/admin, no federation, no
+# appservice transactions. The host reaches
 # Synapse and both bridges on loopback ports for the operator CLI.
 #
 # Configuration is mounted read-only: Synapse's from the Nix store
@@ -90,6 +92,11 @@ services:
       - "traefik.http.routers.messages-client.entrypoints=websecure"
       - "traefik.http.routers.messages-client.tls.certresolver=letsencrypt"
       - "traefik.http.routers.messages-client.service=messages-synapse"
+      # June uploads a file before it sends it into a chat.
+      - "traefik.http.routers.messages-upload.rule=Host(`${MESSAGES_HOST:?}`) && Path(`/_matrix/media/v3/upload`) && Method(`POST`)"
+      - "traefik.http.routers.messages-upload.entrypoints=websecure"
+      - "traefik.http.routers.messages-upload.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.messages-upload.service=messages-synapse"
       - "traefik.http.services.messages-synapse.loadbalancer.server.port=8008"
     # The image's own healthcheck (curl on /health).
     mem_limit: 1g
@@ -171,6 +178,14 @@ services:
       - "traefik.http.middlewares.messages-whatsapp-strip.stripprefix.prefixes=/bridges/whatsapp"
       - "traefik.http.routers.messages-whatsapp.service=messages-whatsapp"
       - "traefik.http.services.messages-whatsapp.loadbalancer.server.port=29318"
+      # Direct media (hosts/black/messages.nix): downloads of the bridge's own
+      # mxc:// URIs. No token; the bridge signs each media ID, so only a URI it
+      # handed out resolves. Above messages-client, whose prefix also matches.
+      - "traefik.http.routers.messages-whatsapp-media.rule=Host(`${MESSAGES_HOST:?}`) && PathPrefix(`/_matrix/client/v1/media/download/${MESSAGES_WHATSAPP_MEDIA_SERVER:?}/`) && Method(`GET`)"
+      - "traefik.http.routers.messages-whatsapp-media.priority=1000"
+      - "traefik.http.routers.messages-whatsapp-media.entrypoints=websecure"
+      - "traefik.http.routers.messages-whatsapp-media.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.messages-whatsapp-media.service=messages-whatsapp"
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:29318/_matrix/mau/live"]
       interval: 10s

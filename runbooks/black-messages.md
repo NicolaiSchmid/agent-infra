@@ -28,6 +28,8 @@ only these prefixes:
 | Path | Goes to |
 |---|---|
 | `/_matrix/client/` | Synapse's client API |
+| `/_matrix/media/v3/upload` (POST) | Synapse's media upload, for files June sends into a chat |
+| `/_matrix/client/v1/media/download/whatsapp.messages.junepartner.com/` (GET) | mautrix-whatsapp's direct media (below), ahead of the client API route |
 | `/bridges/signal/_matrix/provision/` | mautrix-signal's provisioning API, prefix stripped |
 | `/bridges/whatsapp/_matrix/provision/` | mautrix-whatsapp's provisioning API, prefix stripped |
 
@@ -61,7 +63,7 @@ All under `/var/lib/messages`, on black's btrfs RAID1:
 | Path | Holds |
 |---|---|
 | `data/postgres/` | Synapse's database: every room, event and message |
-| `data/synapse/media_store/` | Media the bridges uploaded |
+| `data/synapse/media_store/` | Media the Signal bridge uploaded, files June sent, and WhatsApp media bridged before direct media (2026-12-03) |
 | `data/signal/`, `data/whatsapp/` | Each bridge's SQLite: link keys, chat and message ID mapping, WhatsApp's history-sync buffer |
 | `secrets/` | Every secret, generated on the first start (root, 0600) |
 | `run/` | Configuration rendered with its secrets for the containers (0400, owned by the container user) |
@@ -69,6 +71,26 @@ All under `/var/lib/messages`, on black's btrfs RAID1:
 There is no backup job, and `/var/lib/messages` is outside
 `/var/lib/client-data`, which the Storage Box backups read. Black's disks
 are not encrypted at rest (open since the 2026-12-02 audit).
+
+## WhatsApp direct media
+
+The WhatsApp bridge does not copy media into Synapse. Each WhatsApp media
+message carries an `mxc://whatsapp.messages.junepartner.com/<id>` URI; the ID
+is signed with `secrets/whatsapp-media-signing.key`, and a download fetches
+the file from WhatsApp through the user's login. When WhatsApp no longer holds
+the file, a download with `com.beeper.interactive_download_request=true` asks
+the user's phone to re-upload it and waits up to 30 seconds; the phone must
+be online. Without the parameter the bridge does the same
+(`direct_media_auto_request`); with `=false` it answers
+`COM.BEEPER.MEDIA_RELOAD_NEEDED`. The server name is never resolved: nothing
+federates, and Traefik sends that download path on the public host to the
+bridge. The route takes no token: only a URI the bridge handed out resolves,
+and June takes each URI from an event it read as the user. Plan: June
+repository, `.plans/2026-12-03-messages-files.md`, F4.
+
+Never replace the signing key: every URI already bridged is signed with it
+and would stop resolving. Missing-media notices bridged before direct media
+have no such URI; the phone is the only place to open those.
 
 ## Secrets and June's Convex environment
 
@@ -81,6 +103,7 @@ once into `/var/lib/messages/secrets/`:
 | `signal-as-token`, `signal-hs-token`, `whatsapp-as-token`, `whatsapp-hs-token` | the bridges' appservices |
 | `signal-provisioning`, `whatsapp-provisioning` | the bridges' provisioning APIs |
 | `postgres-password`, `synapse-macaroon`, `synapse-form`, `synapse-registration`, `synapse-signing.key` | Synapse |
+| `whatsapp-media-signing.key` | signs the WhatsApp bridge's direct-media URIs; never replace it |
 | `synapse-admin-token` | written by `messages-admin` on first use; the `@operator` admin's token |
 
 After the first start, hand June its five variables:

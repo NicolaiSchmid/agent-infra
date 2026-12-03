@@ -31,6 +31,11 @@
   # The public hostname and the Matrix server name (MESSAGES_SERVER_NAME).
   # Not federated, so the server name only labels user and room IDs.
   serverName = "messages.junepartner.com";
+  # The server name in the WhatsApp bridge's direct-media mxc:// URIs. It is
+  # never resolved: nothing federates, and June downloads these URIs from
+  # serverName's public host, where Traefik sends this server name's download
+  # path to the bridge (messages/compose.yaml).
+  whatsappMediaServer = "whatsapp.${serverName}";
   stateDir = "/var/lib/messages";
   secrets = "${stateDir}/secrets";
   # Configuration rendered with its secrets, read by the containers.
@@ -165,9 +170,25 @@
         history_sync = {
           # About a year of history at link time instead of about three months.
           request_full_sync = true;
-          # Otherwise the bridge asks the phone to re-upload every expired media file and keeps waking it.
+          # Never ask the phone for every expired media file ahead of time; June
+          # asks for one when the user opens it (direct media, below).
           media_requests.auto_request_media = false;
         };
+        # A direct-media download of a file WhatsApp no longer holds asks the
+        # phone to re-upload it and waits up to 30 s (default, pinned). June
+        # passes com.beeper.interactive_download_request=true on every download.
+        direct_media_auto_request = true;
+      };
+      # WhatsApp media is not copied into Synapse: each media message carries
+      # an mxc:// URI under whatsappMediaServer, signed with the bridge's key,
+      # and the bridge fetches the file from WhatsApp when it is downloaded
+      # (June repository, .plans/2026-12-03-messages-files.md, F4).
+      directMedia = {
+        enabled = true;
+        server_name = whatsappMediaServer;
+        # Proxy the file; never redirect June to WhatsApp's CDN.
+        allow_proxy = true;
+        # server_key: messages-prepare fills in secrets/whatsapp-media-signing.key.
       };
     };
   };
@@ -198,7 +219,7 @@
   # Everything not set here takes the bridge's built-in default (-n merges
   # the file over its example config in memory).
   bridgeConfig = name: b:
-    json "${name}-config.json" {
+    json "${name}-config.json" ({
       inherit (b) network;
       homeserver = {
         address = "http://messages-synapse:8008";
@@ -263,11 +284,13 @@
           }
         ];
       };
-    };
+    }
+    // lib.optionalAttrs (b ? directMedia) {direct_media = b.directMedia;});
 
   docker = "${config.virtualisation.docker.package}/bin/docker";
   envFile = pkgs.writeText "messages.env" ''
     MESSAGES_HOST=${serverName}
+    MESSAGES_WHATSAPP_MEDIA_SERVER=${whatsappMediaServer}
     MESSAGES_DATA_DIR=${dataDir}
     MESSAGES_RUN_DIR=${runDir}
     MESSAGES_SYNAPSE_CONFIG=${synapseConfig}
@@ -298,11 +321,17 @@
         whatsapp-as-token whatsapp-hs-token whatsapp-provisioning; do
         secret "$name"
       done
-      # Synapse's signing key: "ed25519 <version> <unpadded base64 seed>".
-      if [ ! -s ${secrets}/synapse-signing.key ]; then
-        printf 'ed25519 a_%s %s\n' "$(openssl rand -hex 3)" "$(openssl rand 32 | base64 -w0 | tr -d =)" > ${secrets}/synapse-signing.key.tmp
-        mv ${secrets}/synapse-signing.key.tmp ${secrets}/synapse-signing.key
-      fi
+      # Signing keys: "ed25519 <version> <unpadded base64 seed>". Synapse's,
+      # and the WhatsApp bridge's direct-media key, which signs every media
+      # URI it hands out: a new key would orphan all of them, so the bridge
+      # never generates its own (it cannot write its config back).
+      signing_key() {
+        [ -s "${secrets}/$1" ] && return
+        printf 'ed25519 a_%s %s\n' "$(openssl rand -hex 3)" "$(openssl rand 32 | base64 -w0 | tr -d =)" > "${secrets}/$1.tmp"
+        mv "${secrets}/$1.tmp" "${secrets}/$1"
+      }
+      signing_key synapse-signing.key
+      signing_key whatsapp-media-signing.key
 
       # Data directories, owned by the container user that writes them; here
       # rather than tmpfiles, so a wiped data directory comes back on start.
@@ -337,10 +366,12 @@
           tokens ${name} ${bridgeRegistration name b} | put ${toString uid.synapse} ${runDir}/synapse/${name}-registration.yaml
           install -d -m 0700 -o ${toString uid.bridge} -g ${toString uid.bridge} ${runDir}/${name}
           jq --argjson as "$(s ${name}-as-token)" --argjson hs "$(s ${name}-hs-token)" \
-            --argjson prov "$(s ${name}-provisioning)" --argjson june "$(s june-as-token)" '
+            --argjson prov "$(s ${name}-provisioning)" --argjson june "$(s june-as-token)" \
+            ${lib.optionalString (b ? directMedia) ''--argjson media "$(s ${name}-media-signing.key)" ''}'
               .appservice.as_token = $as | .appservice.hs_token = $hs
               | .provisioning.shared_secret = $prov
-              | .double_puppet.secrets[${builtins.toJSON serverName}] = "as_token:" + $june' \
+              | .double_puppet.secrets[${builtins.toJSON serverName}] = "as_token:" + $june
+              ${lib.optionalString (b ? directMedia) "| .direct_media.server_key = $media"}' \
             ${bridgeConfig name b} | put ${toString uid.bridge} ${runDir}/${name}/config.yaml
         '')
         bridges)}
