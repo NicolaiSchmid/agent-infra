@@ -498,6 +498,47 @@
       esac
     '';
   };
+
+  # Hourly: each June user's bytes of files on the homeserver, as an absolute
+  # reading into June's usage ledger (June repository,
+  # .plans/2026-12-03-messages-storage-metering.md). A file counts once per
+  # user: referenced by an event in a room the user is joined to, or uploaded
+  # by the user. WhatsApp direct media is never stored, so it never counts.
+  usage = pkgs.writeShellApplication {
+    name = "messages-usage";
+    runtimeInputs = with pkgs; [curl jq coreutils];
+    text = ''
+      port=${toString (import ./convex/deployments.nix).deployments.june-prod.cloudPort}
+      observed=$(($(date +%s) * 1000))
+      users=$(${docker} exec -i messages-postgres-1 psql -U synapse -d synapse -At -v ON_ERROR_STOP=1 <<'SQL'
+      with june as (
+        select c.room_id, c.state_key as user_id
+        from current_state_events c join room_memberships m using (event_id)
+        where c.type = 'm.room.member' and m.membership = 'join' and c.state_key like '@june\_%'
+      ), files as (
+        select june.user_id, l.media_id, l.media_length
+        from june
+        join events e on e.room_id = june.room_id and e.contains_url
+        join event_json j using (event_id)
+        join local_media_repository l
+          on l.media_id = split_part((j.json::jsonb)->'content'->>'url', '/', 4)
+        where (j.json::jsonb)->'content'->>'url' like 'mxc://${serverName}/%'
+        union
+        select user_id, media_id, media_length from local_media_repository
+        where user_id like '@june\_%'
+      )
+      select coalesce(json_agg(json_build_object('matrixUserId', user_id, 'bytes', bytes)), '[]')
+      from (select user_id, sum(media_length)::bigint as bytes from files group by user_id) per_user;
+      SQL
+      )
+      jq -n --argjson users "$users" --argjson at "$observed" \
+        '{path: "messagesUsage:report", format: "json", args: {users: $users, observedAt: $at}}' |
+        curl -fsS -X POST -H "Authorization: Convex $(cat /var/lib/client-data/secrets/convex-june-prod-admin-key)" \
+          -H 'content-type: application/json' --data-binary @- \
+          "http://127.0.0.1:$port/api/mutation" | jq -e '.status == "success"' >/dev/null
+      echo "reported $(jq length <<<"$users") users"
+    '';
+  };
 in {
   systemd.slices.messages = {
     description = "Personal messages: Synapse, Postgres and the bridges";
@@ -520,7 +561,25 @@ in {
     "d ${runDir} 0711 root root -"
   ];
 
-  environment.systemPackages = [admin];
+  environment.systemPackages = [admin usage];
+
+  systemd.services.messages-usage = {
+    description = "Report each June user's homeserver file bytes to June's usage ledger";
+    after = ["messages.service"];
+    requires = ["messages.service"];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${usage}/bin/messages-usage";
+    };
+  };
+  systemd.timers.messages-usage = {
+    wantedBy = ["timers.target"];
+    timerConfig = {
+      OnCalendar = "hourly";
+      RandomizedDelaySec = "5min";
+      Persistent = true;
+    };
+  };
 
   systemd.services.messages = {
     description = "Personal messages: Synapse and the Signal and WhatsApp bridges";
