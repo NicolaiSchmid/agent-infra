@@ -92,6 +92,22 @@ Never replace the signing key: every URI already bridged is signed with it
 and would stop resolving. Missing-media notices bridged before direct media
 have no such URI; the phone is the only place to open those.
 
+## Storage metering
+
+`messages-usage.timer` runs `messages-usage` hourly. It sums each June
+user's bytes of files on the homeserver (every file referenced in a room
+the user is joined to, plus the files the user uploaded, each once) in
+Postgres. It reports the absolute readings to `messagesUsage:report` in
+`june-prod` through the admin API on loopback. June keeps them as the
+`storage.byte_s` meter with operation `messages_media`. A user no longer
+reported drops to zero. WhatsApp direct media is not stored, so it never
+counts. Plan: June repository, `.plans/2026-12-03-messages-storage-metering.md`.
+
+```sh
+systemctl start messages-usage   # one reading now
+journalctl -u messages-usage -n 5
+```
+
 ## Secrets and June's Convex environment
 
 `messages-prepare` (the unit's start and reload step) generates each secret
