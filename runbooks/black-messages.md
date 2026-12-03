@@ -21,26 +21,28 @@ and `hosts/black/messages/compose.yaml` (containers, routes, limits).
 | `messages-synapse-1` | Synapse 1.166.0 | `messages-synapse:8008` | `127.0.0.1:13290` |
 | `messages-signal-1` | mautrix-signal v0.2611.0 | `messages-signal:29328` | `127.0.0.1:13291` |
 | `messages-whatsapp-1` | mautrix-whatsapp v0.2611.0 | `messages-whatsapp:29318` | `127.0.0.1:13292` |
+| `messages-gateway-1` | nginx 1.30.8 | `messages-gateway:8008` on `messages-june-prod` | none |
 
-Public on `https://messages.junepartner.com` through black's Traefik, and
-only these prefixes:
+Not public since 2026-12-03: no Traefik route, no DNS name. June's
+production Convex backend is the only client. It joins the internal Docker
+network `messages-june-prod` (`hosts/black/convex.nix`) and reaches the
+gateway as `http://messages-gateway:8008`, June's `MESSAGES_HOMESERVER_URL`.
+The gateway passes only these paths:
 
 | Path | Goes to |
 |---|---|
 | `/_matrix/client/` | Synapse's client API |
 | `/_matrix/media/v3/upload` (POST) | Synapse's media upload, for files June sends into a chat |
-| `/_matrix/client/v1/media/download/whatsapp.messages.junepartner.com/` (GET) | mautrix-whatsapp's direct media (below), ahead of the client API route |
+| `/_matrix/client/v1/media/download/whatsapp.messages.junepartner.com/` (GET) | mautrix-whatsapp's direct media (below), ahead of the client API path |
 | `/bridges/signal/_matrix/provision/` | mautrix-signal's provisioning API, prefix stripped |
 | `/bridges/whatsapp/_matrix/provision/` | mautrix-whatsapp's provisioning API, prefix stripped |
 
 Everything else answers 404: no `/_synapse/admin`, no federation or key
 endpoints, no appservice ports. Synapse has federation, key servers,
 registration, password login and the room directory off. The server name is
-`messages.junepartner.com`.
-
-DNS: `messages` in `zones/general/junepartner.com.yaml` of NicolaiSchmid/dns,
-A `65.109.71.108` and AAAA `2a01:4f9:3051:4d41::2`, DNS-only like `apis`.
-Traefik requests the certificate over HTTP-01 on the first request.
+`messages.junepartner.com`; it only labels user and room IDs and resolves
+nowhere. The bridges reach Signal and WhatsApp through the network `egress`,
+where nothing listens; Postgres and Synapse have no route out.
 
 Application services registered with Synapse:
 
@@ -83,8 +85,7 @@ the user's phone to re-upload it and waits up to 30 seconds; the phone must
 be online. Without the parameter the bridge does the same
 (`direct_media_auto_request`); with `=false` it answers
 `COM.BEEPER.MEDIA_RELOAD_NEEDED`. The server name is never resolved: nothing
-federates, and Traefik sends that download path on the public host to the
-bridge. The route takes no token: only a URI the bridge handed out resolves,
+federates, and the gateway sends that download path to the bridge. The route takes no token: only a URI the bridge handed out resolves,
 and June takes each URI from an event it read as the user. Plan: June
 repository, `.plans/2026-12-03-messages-files.md`, F4.
 
@@ -199,13 +200,13 @@ The secrets stay, so June's environment stays valid.
 
 A switch that changes this stack reloads `messages.service`: Compose
 recreates only the containers whose image or configuration changed. It does
-not touch dockerd, Traefik or any other stack. Restarting the bridges is
+not touch dockerd or any other stack. Adding a network to June's production
+Convex backend (as the switch of 2026-12-03 did) recreates that container. Restarting the bridges is
 safe; they catch up on messages that arrived in the meantime.
 
 Before the first switch:
 
-1. The DNS record above, so the certificate can be issued.
-2. Memory: black's free memory was about 3 GiB on 2026-12-02, and the
+1. Memory: black's free memory was about 3 GiB on 2026-12-02, and the
    slice ceilings already exceed what `runbooks/june-production-capacity.md`
    asks to leave for black. The slice's measured idle is about 0.5 GiB.
 
@@ -214,8 +215,9 @@ After it:
 ```sh
 systemctl status messages
 docker compose -p messages ps
-curl -fsS https://messages.junepartner.com/_matrix/client/versions
-curl -s -o /dev/null -w '%{http_code}\n' https://messages.junepartner.com/_synapse/admin/v1/server_version  # 404
+g() { docker exec messages-gateway-1 wget -q -O /dev/null "http://127.0.0.1:8008$1" && echo passed || echo refused; }
+g /_matrix/client/versions                    # passed
+g /_synapse/admin/v1/server_version           # refused (404)
 messages-admin convex-env
 ```
 

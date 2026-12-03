@@ -30,6 +30,10 @@
   # server's internal network, and only that backend.
   executorDbs = (import ./executor-db/instances.nix).instances;
   executorNetworks = name: lib.mapAttrsToList (db: _: "executor-db-${db}") (lib.filterAttrs (_: i: i.convex == name) executorDbs);
+  # The personal-messages gateway (messages.nix): only June's production
+  # backend joins its network.
+  messagesNetworks = name: lib.optional (name == "june-prod") "messages-june-prod";
+  privateNetworks = name: executorNetworks name ++ messagesNetworks name;
   # The dashboard's own tailnet node (convex/dashboard.yaml), not black's
   # name, so it keeps its address when the stack moves.
   tailnetHost = "convex.takaya-buri.ts.net";
@@ -64,17 +68,17 @@
       memswap_limit = d.memory;
       pids_limit = d.pids;
     }
-    // lib.optionalAttrs (executorNetworks name != []) {
+    // lib.optionalAttrs (privateNetworks name != []) {
       # Compose merges these with the template's networks.
-      networks = lib.genAttrs (executorNetworks name) (_: {});
+      networks = lib.genAttrs (privateNetworks name) (_: {});
     };
   # The executor database networks are external to this project; on a fresh
   # host or a first switch they may not exist yet (executor-db.nix creates
   # them too).
-  ensureNetworks = name: map (net: "${pkgs.bash}/bin/sh -c '${docker} network inspect ${net} >/dev/null 2>&1 || ${docker} network create --internal ${net} >/dev/null'") (executorNetworks name);
-  overlayNetworks = name: lib.genAttrs (executorNetworks name) (_: {external = true;});
+  ensureNetworks = name: map (net: "${pkgs.bash}/bin/sh -c '${docker} network inspect ${net} >/dev/null 2>&1 || ${docker} network create --internal ${net} >/dev/null'") (privateNetworks name);
+  overlayNetworks = name: lib.genAttrs (privateNetworks name) (_: {external = true;});
   overlay = name: d:
-    lib.optionalString (overrides name d != {}) " -f ${pkgs.writeText "convex-${name}-overlay.json" (builtins.toJSON ({services.backend = overrides name d;} // lib.optionalAttrs (executorNetworks name != []) {networks = overlayNetworks name;}))}";
+    lib.optionalString (overrides name d != {}) " -f ${pkgs.writeText "convex-${name}-overlay.json" (builtins.toJSON ({services.backend = overrides name d;} // lib.optionalAttrs (privateNetworks name != []) {networks = overlayNetworks name;}))}";
   compose = name: d: "${docker} compose -p convex-${name} --project-directory ${dataDir name} -f ${./convex/compose.yaml}${overlay name d} --env-file ${envFile name d}";
   sliced = lib.filterAttrs (_: d: d ? slice) deployments;
   # The portal's mounts, generated: the script, its config, every admin key.
