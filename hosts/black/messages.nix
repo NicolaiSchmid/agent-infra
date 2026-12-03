@@ -28,14 +28,18 @@
   lib,
   ...
 }: let
-  # The public hostname and the Matrix server name (MESSAGES_SERVER_NAME).
-  # Not federated, so the server name only labels user and room IDs.
+  # The Matrix server name (MESSAGES_SERVER_NAME). Not federated and not
+  # public, so it only labels user and room IDs; no DNS name resolves it.
   serverName = "messages.junepartner.com";
   # The server name in the WhatsApp bridge's direct-media mxc:// URIs. It is
-  # never resolved: nothing federates, and June downloads these URIs from
-  # serverName's public host, where Traefik sends this server name's download
-  # path to the bridge (messages/compose.yaml).
+  # never resolved either: June downloads these URIs through the gateway,
+  # which sends this server name's download path to the bridge.
   whatsappMediaServer = "whatsapp.${serverName}";
+  # The only way in (messages/compose.yaml): nginx on the network
+  # messages-june-prod, which June's production Convex backend joins
+  # (convex.nix). June's MESSAGES_HOMESERVER_URL.
+  juneNetwork = "messages-june-prod";
+  gatewayUrl = "http://messages-gateway:8008";
   stateDir = "/var/lib/messages";
   secrets = "${stateDir}/secrets";
   # Configuration rendered with its secrets, read by the containers.
@@ -58,7 +62,7 @@
 
   synapseConfig = json "homeserver.yaml" {
     server_name = serverName;
-    public_baseurl = "https://${serverName}/";
+    public_baseurl = "${gatewayUrl}/";
     pid_file = "/data/homeserver.pid";
     # Client API only; no federation listener, so no /_matrix/federation and
     # no /_matrix/key.
@@ -288,9 +292,62 @@
     // lib.optionalAttrs (b ? directMedia) {direct_media = b.directMedia;});
 
   docker = "${config.virtualisation.docker.package}/bin/docker";
+  # The gateway's routes; everything else answers 404. Docker's resolver
+  # looks each upstream up per request, so a recreated container is found
+  # again without restarting nginx.
+  gatewayConfig = pkgs.writeText "nginx.conf" ''
+    worker_processes 1;
+    pid /tmp/nginx.pid;
+    error_log stderr warn;
+    events { worker_connections 256; }
+    http {
+      access_log off;
+      client_body_temp_path /tmp/body;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      resolver 127.0.0.11 valid=10s ipv6=off;
+      # Files June sends are at most 20 MiB (June repository,
+      # .plans/2026-12-03-messages-files.md, F2).
+      client_max_body_size 25m;
+      # A QR login waits on the bridge; a direct-media download waits up to
+      # 30 s for the phone.
+      proxy_read_timeout 300s;
+      proxy_send_timeout 300s;
+      proxy_http_version 1.1;
+      server {
+        listen 8008;
+        set $synapse http://messages-synapse:8008;
+        set $signal http://messages-signal:${toString bridges.signal.port};
+        set $whatsapp http://messages-whatsapp:${toString bridges.whatsapp.port};
+        location = /health { return 200; }
+        location = /_matrix/media/v3/upload {
+          limit_except POST { deny all; }
+          proxy_pass $synapse;
+        }
+        # Direct media: downloads of the WhatsApp bridge's own mxc:// URIs.
+        # No token; the bridge signs each media ID, so only a URI it handed
+        # out resolves.
+        location ^~ /_matrix/client/v1/media/download/${whatsappMediaServer}/ {
+          limit_except GET { deny all; }
+          proxy_pass $whatsapp;
+        }
+        location ^~ /_matrix/client/ { proxy_pass $synapse; }
+        location ^~ /bridges/signal/_matrix/provision/ {
+          rewrite ^/bridges/signal(/.*)$ $1 break;
+          proxy_pass $signal;
+        }
+        location ^~ /bridges/whatsapp/_matrix/provision/ {
+          rewrite ^/bridges/whatsapp(/.*)$ $1 break;
+          proxy_pass $whatsapp;
+        }
+        location / { return 404; }
+      }
+    }
+  '';
   envFile = pkgs.writeText "messages.env" ''
-    MESSAGES_HOST=${serverName}
-    MESSAGES_WHATSAPP_MEDIA_SERVER=${whatsappMediaServer}
+    MESSAGES_GATEWAY_CONFIG=${gatewayConfig}
     MESSAGES_DATA_DIR=${dataDir}
     MESSAGES_RUN_DIR=${runDir}
     MESSAGES_SYNAPSE_CONFIG=${synapseConfig}
@@ -302,6 +359,9 @@
     MESSAGES_SIGNAL_PORT=${toString ports.signal}
     MESSAGES_WHATSAPP_PORT=${toString ports.whatsapp}
   '';
+  # convex.nix creates it too, whichever stack starts first; a create that
+  # loses that race still finds the network.
+  ensureJuneNetwork = "${pkgs.bash}/bin/sh -c '${docker} network inspect ${juneNetwork} >/dev/null 2>&1 || ${docker} network create --internal ${juneNetwork} >/dev/null 2>&1 || ${docker} network inspect ${juneNetwork} >/dev/null'";
   compose = "${docker} compose --project-directory ${stateDir} -f ${./messages/compose.yaml} --env-file ${envFile}";
 
   # Secrets once, then every configuration file that carries one, owned by
@@ -431,7 +491,7 @@
           # Sets June's five MESSAGES_* variables in june-prod through its
           # admin API on loopback; prints only their names.
           port=${toString (import ./convex/deployments.nix).deployments.june-prod.cloudPort}
-          jq -n --arg server ${serverName} --arg url https://${serverName} \
+          jq -n --arg server ${serverName} --arg url ${gatewayUrl} \
             --rawfile token ${secrets}/june-as-token \
             --rawfile signal ${secrets}/signal-provisioning \
             --rawfile whatsapp ${secrets}/whatsapp-provisioning '{changes: [
@@ -584,18 +644,16 @@ in {
   systemd.services.messages = {
     description = "Personal messages: Synapse and the Signal and WhatsApp bridges";
     wantedBy = ["multi-user.target"];
-    after = ["docker.service" "traefik.service" "messages.slice"];
+    after = ["docker.service" "messages.slice"];
     requires = ["docker.service" "messages.slice"];
-    # Traefik creates the traefik-public network.
-    wants = ["traefik.service"];
     reloadIfChanged = true;
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
       TimeoutStartSec = "10min";
-      ExecStartPre = "${prepare}/bin/messages-prepare";
+      ExecStartPre = ["${prepare}/bin/messages-prepare" ensureJuneNetwork];
       ExecStart = "${compose} up -d --wait --remove-orphans";
-      ExecReload = ["${prepare}/bin/messages-prepare" "${compose} up -d --wait --remove-orphans"];
+      ExecReload = ["${prepare}/bin/messages-prepare" ensureJuneNetwork "${compose} up -d --wait --remove-orphans"];
       ExecStop = "${compose} down";
     };
   };
