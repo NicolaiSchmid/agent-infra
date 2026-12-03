@@ -139,8 +139,10 @@ messages-admin erase @june_<id>:messages.junepartner.com --yes
 This unlinks both networks, then deletes every room the user has a
 membership in (joined or left) with its media, purging the room from the
 database. Then it deletes the user's own media and deactivates the user with
-erasure. The user ID cannot be registered again; June connects that person
-under a new one.
+erasure. Deactivation does not stop the june appservice from acting as that
+user: June derives the ID from the WorkOS user, so if the person links again,
+June reuses the same ID and starts from empty rooms (checked 2026-12-03: an
+erased `@june_` user could still join a room and send through the appservice).
 
 What it leaves: the ghost users' profiles (contacts' names and avatars),
 shared by everyone. While Nicolai is the only user (plan, D6), a full wipe
