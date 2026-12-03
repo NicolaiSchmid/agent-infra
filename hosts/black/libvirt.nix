@@ -144,11 +144,12 @@ in {
         virsh define ${atlasXml}
       else
         # Updating the template alone never changes an existing domain.
-        # Preserve its other settings, including memory and device addresses,
-        # and only enforce discard='ignore', the iothread and free page
-        # reporting. Like the template, this takes effect at the next cold
-        # start of Atlas (`virsh shutdown atlas` then `virsh start atlas`), not
-        # on a reboot from inside the guest.
+        # Preserve its other settings, including max memory and device
+        # addresses, and only enforce discard='ignore', the iothread, free page
+        # reporting and the boot memory (currentMemory). Like the template,
+        # this takes effect at the next cold start of Atlas (`virsh shutdown
+        # atlas` then `virsh start atlas`), not on a reboot from inside the
+        # guest.
         #
         # Free page reporting (2026-11-23): without it the balloon never hands
         # pages Atlas has freed back to black, so black counted ~39 GiB for a
@@ -160,6 +161,11 @@ in {
         sed -i "/iothread=/! s|\(<driver name='qemu' type='raw'[^/]*\)/>|\1 iothread='1'/>|" /run/atlas-domain-discard.xml
         grep -q "freePageReporting=" /run/atlas-domain-discard.xml \
           || sed -i "s/<memballoon model='virtio'>/<memballoon model='virtio' freePageReporting='on'>/" /run/atlas-domain-discard.xml
+        # Boot memory (2026-12-03): the 43 GiB above never reached the existing
+        # domain, so the 12-01 cold start brought atlas back at 52 GiB. With
+        # June production at 9 GiB, black ran out of RAM and swap, and atlas
+        # stalled on I/O behind black's swapping. Enforce it here like the rest.
+        sed -i "s|<currentMemory unit='[A-Za-z]*'>[0-9]*</currentMemory>|<currentMemory unit='MiB'>${toString atlasCurrentMemoryMiB}</currentMemory>|" /run/atlas-domain-discard.xml
         virsh define /run/atlas-domain-discard.xml
       fi
       virsh autostart atlas
