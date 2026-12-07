@@ -7,7 +7,9 @@ import { Readable } from "node:stream";
 import { tmpdir, hostname, homedir } from "node:os";
 import path from "node:path";
 import { mkdtemp } from "node:fs/promises";
+import { renderGrid } from "./grid-render.mjs";
 import { LADDER, probe, encode } from "./proxy-encode.mjs";
+import { workerFetch } from "./worker-transport.mjs";
 import { acquireCredentialLock } from "./credential-lock.mjs";
 const argv = process.argv.slice(2);
 const option = (name, fallback) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : fallback);
@@ -21,7 +23,17 @@ const credentials = path.resolve(
 const encoder = option("--encoder", process.platform === "darwin" ? "videotoolbox" : "software");
 const once = argv.includes("--once");
 const maxJobs = Number(option("--max-jobs", once ? "1" : "Infinity"));
+const types = option("--types", "media.review,media.proxy,media.thumbnails").split(",");
+if (types.some((t) => !["media.proxy", "media.review", "media.thumbnails"].includes(t)))
+  throw new Error("Unsupported worker type");
 const workerId = option("--worker-id", hostname());
+const fallbackAfterSeconds = Number(option("--fallback-after", "0"));
+if (
+  !Number.isSafeInteger(fallbackAfterSeconds) ||
+  fallbackAfterSeconds < 0 ||
+  fallbackAfterSeconds > 86400
+)
+  throw new Error("--fallback-after must be an integer from 0 to 86400 seconds");
 if (!origin || !["software", "videotoolbox"].includes(encoder) || !(maxJobs > 0))
   throw new Error(
     "Usage: proxy-worker.mjs --url <Convex HTTP origin> [--login] [--encoder software|videotoolbox] [--once] [--max-jobs N]",
@@ -32,6 +44,7 @@ if (
   !["localhost", "127.0.0.1", "[::1]"].includes(parsedOrigin.hostname)
 )
   throw new Error("OAuth requires HTTPS outside loopback");
+const fetch = workerFetch(origin, option("--connect-url", process.env.LAWN_CONNECT_URL));
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 async function save(state) {
   await mkdir(path.dirname(credentials), { recursive: true, mode: 0o700 });
@@ -62,7 +75,9 @@ async function login() {
   if (!r.ok) throw new Error(`OAuth registration failed: ${client.error}`);
   const { ok, data: d } = await oauth("device_authorization", {
     client_id: client.client_id,
-    scope: "media:proxy",
+    scope: [
+      ...new Set(types.map((t) => (t === "media.review" ? "media:review" : "media:proxy"))),
+    ].join(" "),
   });
   if (!ok) throw new Error(`Device request failed: ${d.error}`);
   console.log(
@@ -154,7 +169,8 @@ try {
     for (let claimed = 0; claimed < maxJobs && !stopping; ) {
       const job = await api("claim", {
         workerId,
-        types: option("--types", "media.proxy").split(","),
+        fallbackAfterSeconds,
+        types,
       });
       if (!job) {
         if (once || Number.isFinite(maxJobs)) break;
@@ -185,10 +201,29 @@ try {
       try {
         const input = path.join(dir, "source.mp4");
         let source;
-        if (job.type !== "media.proxy") throw new Error(`Unsupported job type ${job.type}`);
-        for (const rung of LADDER.filter((r) => job.rungs.includes(r.rung))) {
+        if (!["media.proxy", "media.review", "media.thumbnails"].includes(job.type))
+          throw new Error(`Unsupported job type ${job.type}`);
+        const reviewLadder = [
+          { rung: "poster" },
+          { ...LADDER[0], bitrate: "200k", maxrate: "250k", bufsize: "500k", audioBitrate: "48k" },
+          { ...LADDER[1], bitrate: "1000k" },
+          { rung: "storyboard" },
+          { rung: "480p", height: 480, bitrate: "1800k", maxrate: "2400k", bufsize: "4800k" },
+          LADDER[2],
+          LADDER[3],
+          { rung: "1440p", height: 1440, bitrate: "10M", maxrate: "14M", bufsize: "28M" },
+          { rung: "2160p", height: 2160, bitrate: "20M", maxrate: "28M", bufsize: "56M" },
+          { rung: "4320p", height: 4320, bitrate: "40M", maxrate: "56M", bufsize: "112M" },
+        ];
+        for (const rung of (job.type === "media.thumbnails"
+          ? [{ rung: "thumbnail" }, { rung: "storyboard" }]
+          : job.type === "media.review"
+            ? reviewLadder
+            : LADDER
+        ).filter((r) => job.rungs.includes(r.rung))) {
           step = `transcoding_${rung.rung}`;
           const urls = await api(`${endpoint}/outputs/${rung.rung}/urls`, lease);
+          if (urls.skip) continue;
           if (!source) {
             const response = await fetch(urls.sourceUrl, { signal: controller.signal });
             if (!response.ok || !response.body)
@@ -206,12 +241,25 @@ try {
           await mkdir(outputDir);
           const output = path.join(outputDir, "index.m3u8");
           const start = Date.now();
-          const result = await encode(source, rung, input, output, {
-            encoder,
-            signal: controller.signal,
-          });
+          const grid = ["poster", "thumbnail", "storyboard"].includes(rung.rung)
+            ? await renderGrid(
+                source,
+                input,
+                outputDir,
+                rung.rung === "thumbnail" ? "poster" : rung.rung,
+                controller.signal,
+              )
+            : null;
+          const result = grid
+            ? { video: { width: grid.width, height: grid.height } }
+            : await encode(source, rung, input, output, {
+                encoder,
+                signal: controller.signal,
+              });
           step = `uploading_${rung.rung}`;
-          const names = await readdir(outputDir);
+          const names = (await readdir(outputDir)).filter(
+            (n) => n !== "frames" && !(job.type === "media.thumbnails" && n.endsWith("vtt")),
+          );
           for (let offset = 0; offset < names.length; offset += 100) {
             const signed = await api(`${endpoint}/outputs/${rung.rung}/urls`, {
               ...lease,
@@ -227,7 +275,11 @@ try {
                     headers: {
                       "Content-Type": name.endsWith("m3u8")
                         ? "application/vnd.apple.mpegurl"
-                        : "video/mp4",
+                        : name.endsWith("jpg")
+                          ? "image/jpeg"
+                          : name.endsWith("vtt")
+                            ? "text/vtt"
+                            : "video/mp4",
                       "Content-Length": String(length),
                     },
                     body: createReadStream(file),
@@ -244,6 +296,12 @@ try {
             height: result.video.height,
             fps: source.fps,
             audio: !!source.audio,
+            ...(job.type === "media.thumbnails"
+              ? { sourceWidth: source.width, sourceHeight: source.height }
+              : {}),
+            ...(job.type === "media.review" || job.type === "media.thumbnails"
+              ? { duration: Number(source.data.format.duration) }
+              : {}),
           });
           console.log(
             JSON.stringify({
