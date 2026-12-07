@@ -1,0 +1,209 @@
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+index 166b3d3..4c506b7 100644
+--- a/apps/worker/src/index.ts
++++ b/apps/worker/src/index.ts
+@@ -22,7 +22,7 @@ import { createAnalyticsWorker } from './analytics-worker.js';
+ import { ffprobe, getFfmpegCapabilities, type SourceProbe } from './ffmpeg.js';
+ import { detectHardware } from './hardware.js';
+ import { ensureFreeSpace, sweepStaleJobDirs, JOB_DIR_PREFIX } from './scratch.js';
+-import { s3, uploadDirectory, publicAcl } from './s3.js';
++import { s3, uploadDirectory, uploadFile, publicAcl } from './s3.js';
+ import { generateThumbnails } from './thumbnails.js';
+ import {
+   filterLadder,
+@@ -598,6 +598,45 @@ async function processTranscodeJob(job: Job): Promise<void> {
+       throw new UnrecoverableError(quotaMessage('encoding', quota.limits.encodingMinutes));
+     }
+ 
++    const playbackPrefix = `${S3_PATHS.PLAYBACK_PREFIX}/${assetId}`;
++    await db.update(assets).set({ durationSec: Math.round(probe.duration) }).where(eq(assets.id, assetId));
++
++    // Auxiliary outputs use the existing renditions API too: rows mean uploaded, never
++    // merely encoded. No schema/API change or inference from a later processing step.
++    const publishAuxiliary = async (quality: string, file: string) => {
++      await db.insert(renditions).values({
++        id: randomUUID(), assetId, quality, width: 0, height: 0,
++        bitrateKbps: 0, fileSizeBytes: 0, codec: 'jpeg',
++        playlistPath: `${playbackPrefix}/${file}`,
++      });
++    };
++    await setStep('poster');
++    try {
++      try {
++        await extractPosterThumbnail(sourcePath, outputDir, { source: probe, capabilities });
++      } catch {
++        await extractPosterThumbnail(sourcePath, outputDir, { source: { ...probe, duration: 0 }, capabilities });
++      }
++      await uploadFile(path.join(outputDir, 'thumbnail.jpg'), `${playbackPrefix}/thumbnail.jpg`);
++      await publishAuxiliary('poster', 'thumbnail.jpg');
++    } catch (err) {
++      console.warn(`[worker] Poster unavailable (non-fatal): ${(err as Error).message}`);
++    }
++
++    let storyboardAttempted = false;
++    const publishStoryboard = async () => {
++      storyboardAttempted = true;
++      await setStep(PROCESSING_STEP.THUMBNAILS);
++      try {
++        await generateThumbnails(sourcePath, outputDir, probe, { capabilities });
++        await uploadDirectory(path.join(outputDir, 'thumbnails'), `${playbackPrefix}/thumbnails`);
++        await publishAuxiliary('storyboard', 'thumbnails/thumbnails.vtt');
++      } catch (err) {
++        console.warn(`[worker] Storyboard unavailable (non-fatal): ${(err as Error).message}`);
++        await rm(path.join(outputDir, 'thumbnails'), { recursive: true, force: true }).catch(() => {});
++      }
++    };
++
+     /* Transcode each rendition (skip resolutions above source) */
+     const ladder = filterLadder(probe.width, probe.height);
+     console.log(`[worker] Ladder: ${ladder.map(p => p.quality).join(', ')}`);
+@@ -614,6 +653,11 @@ async function processTranscodeJob(job: Job): Promise<void> {
+       outputs.push(output);
+       console.log(`[worker] ${profile.quality}: ${output.width}x${output.height}, avg ${(output.averageBandwidth / 1000).toFixed(0)} kbps${output.hasAudio ? '' : ', no audio'}`);
+ 
++      // Publish segments and the rung playlist first, then atomically replace the master.
++      // Only after every PUT succeeds may the API advertise this rung as playable.
++      await uploadDirectory(path.join(outputDir, profile.quality), `${playbackPrefix}/${profile.quality}`);
++      await createMasterPlaylist(outputDir, outputs);
++      await uploadFile(path.join(outputDir, 'master.m3u8'), `${playbackPrefix}/master.m3u8`);
+       await db.insert(renditions).values({
+         id: randomUUID(),
+         assetId,
+@@ -623,9 +667,13 @@ async function processTranscodeJob(job: Job): Promise<void> {
+         bitrateKbps: output.videoBitrateKbps,
+         fileSizeBytes: Math.min(output.segmentBytes, MAX_INT32),
+         codec: 'h264',
+-        playlistPath: `${S3_PATHS.PLAYBACK_PREFIX}/${assetId}/${output.playlistPath}`,
++        playlistPath: `${playbackPrefix}/${output.playlistPath}`,
+       });
++      console.log(`[worker] Published ${profile.quality} for ${assetId}`);
++      if (profile.quality === '360p') await publishStoryboard();
+     }
++    // Very small sources only have the proxy rung.
++    if (!storyboardAttempted) await publishStoryboard();
+ 
+     /* One downloadable MP4 from the highest rung (fast remux, no re-encoding) */
+     const highest = ladder[ladder.length - 1];
+@@ -636,33 +684,12 @@ async function processTranscodeJob(job: Job): Promise<void> {
+       await rm(path.join(outputDir, 'download.mp4'), { force: true }).catch(() => {});
+     }
+ 
+-    /* Thumbnails — a sprite failure only disables the scrubber preview */
+-    await setStep(PROCESSING_STEP.THUMBNAILS);
+-    console.log('[worker] Generating thumbnails...');
+-    try {
+-      const layout = await generateThumbnails(sourcePath, outputDir, probe, { capabilities });
+-      console.log(`[worker] Sprite: ${layout.count} tiles every ${layout.interval}s (${layout.cols}x${layout.rows})`);
+-    } catch (err) {
+-      console.warn(`[worker] Thumbnail sprite failed (non-fatal, scrubber preview disabled): ${(err as Error).message}`);
+-      await rm(path.join(outputDir, 'thumbnails'), { recursive: true, force: true }).catch(() => {});
+-    }
+-    try {
+-      await extractPosterThumbnail(sourcePath, outputDir, { source: probe, capabilities });
+-    } catch (err) {
+-      console.warn(`[worker] Poster extraction failed, retrying at t=0: ${(err as Error).message}`);
+-      try {
+-        await extractPosterThumbnail(sourcePath, outputDir, { source: { ...probe, duration: 0 }, capabilities });
+-      } catch (retryErr) {
+-        console.warn(`[worker] Poster extraction failed (non-fatal): ${(retryErr as Error).message}`);
+-      }
+-    }
+-
+-    /* Create master playlist and upload */
+-    await createMasterPlaylist(outputDir, outputs);
+-
+     await setStep(PROCESSING_STEP.UPLOADING);
+-    console.log('[worker] Uploading to S3...');
+-    await uploadDirectory(outputDir, `${S3_PATHS.PLAYBACK_PREFIX}/${assetId}`);
++    // The rungs, poster and sprite are already published. Only the optional download remains.
++    const downloadPath = path.join(outputDir, 'download.mp4');
++    if (await stat(downloadPath).catch(() => null)) {
++      await uploadFile(downloadPath, `${S3_PATHS.PLAYBACK_PREFIX}/${assetId}/download.mp4`);
++    }
+ 
+     /* Storage accounting: source object + everything just uploaded (AI outputs are added later) */
+     const storageBytes = source.sizeBytes + await directorySize(outputDir);
+diff --git a/apps/worker/src/s3.ts b/apps/worker/src/s3.ts
+index 882d621..2b911d9 100644
+--- a/apps/worker/src/s3.ts
++++ b/apps/worker/src/s3.ts
+@@ -69,6 +69,20 @@ async function withRetry<T>(fn: () => Promise<T>, retries = MAX_RETRIES): Promis
+   throw new Error('Unreachable');
+ }
+ 
++/** Publish one complete object. A mutable master must not be cached between rungs. */
++export async function uploadFile(fullPath: string, key: string): Promise<void> {
++  await withRetry(async () => {
++    await s3.send(new PutObjectCommand({
++      Bucket: env.S3_BUCKET,
++      Key: key,
++      Body: createReadStream(fullPath),
++      ContentType: contentTypeFor(fullPath),
++      CacheControl: key.endsWith('/master.m3u8') ? 'no-cache' : cacheControlFor(fullPath),
++      ...(publicAcl ? { ACL: publicAcl } : {}),
++    }));
++  });
++}
++
+ export async function uploadDirectory(root: string, prefix: string): Promise<void> {
+   const resolvedRoot = path.resolve(root);
+   const entries = await readdir(root, { recursive: true });
+diff --git a/apps/worker/src/transcoding.ts b/apps/worker/src/transcoding.ts
+index 3b6d999..cb596aa 100644
+--- a/apps/worker/src/transcoding.ts
++++ b/apps/worker/src/transcoding.ts
+@@ -13,6 +13,7 @@ export interface RenditionProfile {
+ }
+ 
+ export const TRANSCODING_LADDER: RenditionProfile[] = [
++  { quality: '240p',  width: 426,  height: 240,  bitrateKbps: 200,   profile: 'main', level: '3.0', codecTag: 'avc1.4d401e' },
+   { quality: '360p',  width: 640,  height: 360,  bitrateKbps: 1000,  profile: 'main', level: '3.0', codecTag: 'avc1.4d401e' },
+   { quality: '480p',  width: 854,  height: 480,  bitrateKbps: 1800,  profile: 'main', level: '3.1', codecTag: 'avc1.4d401f' },
+   { quality: '720p',  width: 1280, height: 720,  bitrateKbps: 3000,  profile: 'main', level: '3.1', codecTag: 'avc1.4d401f' },
+@@ -68,7 +69,7 @@ export interface RenditionOutput {
+ /**
+  * Filter the transcoding ladder to only include renditions at or below the
+  * source resolution. Handles portrait videos by comparing against the short
+- * side. Always returns at least the lowest rendition (360p) to guarantee
++ * side. Always returns at least the lowest rendition (240p) to guarantee
+  * a playable output even for very small sources.
+  */
+ export function filterLadder(sourceWidth: number, sourceHeight: number): RenditionProfile[] {
+@@ -141,7 +142,9 @@ export async function transcodeRendition(
+ 
+   const fps = effectiveFps(source.fps);
+   const gop = Math.max(1, Math.round(fps * HLS_SEGMENT_SECONDS));
+-  const preset = MEDIUM_PRESET_QUALITIES.has(profile.quality) ? 'medium' : 'fast';
++  const proxy = profile.quality === '240p';
++  const preset = proxy ? 'ultrafast' : MEDIUM_PRESET_QUALITIES.has(profile.quality) ? 'medium' : 'fast';
++  const audioKbps = proxy ? 48 : AUDIO_BITRATE_KBPS;
+   const toneMapped = shouldToneMap(source, capabilities);
+   const videoFilter = buildVideoFilter(source, capabilities, {
+     scale: `scale=w=${profile.width}:h=${profile.height}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+@@ -161,7 +164,7 @@ export async function transcodeRendition(
+     '-vf', videoFilter,
+     '-c:v', 'libx264',
+     '-preset', preset,
+-    '-crf', '23',
++    '-crf', proxy ? '30' : '23',
+     '-maxrate', `${profile.bitrateKbps}k`,
+     '-bufsize', `${profile.bitrateKbps * 2}k`,
+     '-profile:v', profile.profile,
+@@ -171,7 +174,7 @@ export async function transcodeRendition(
+     '-g', String(gop),
+     '-keyint_min', String(gop),
+     '-sc_threshold', '0',
+-    ...(hasAudio ? ['-c:a', 'aac', '-b:a', `${AUDIO_BITRATE_KBPS}k`] : []),
++    ...(hasAudio ? ['-c:a', 'aac', '-b:a', `${audioKbps}k`] : []),
+     '-f', 'hls',
+     '-hls_time', String(HLS_SEGMENT_SECONDS),
+     '-hls_playlist_type', 'vod',
+@@ -192,7 +195,7 @@ export async function transcodeRendition(
+   }
+   const effectiveDuration = playlistDuration > 0 ? playlistDuration : source.duration;
+   const averageBandwidth = effectiveDuration > 0 ? Math.round((segmentBytes * 8) / effectiveDuration) : 0;
+-  const audioBitrateKbps = hasAudio ? AUDIO_BITRATE_KBPS : 0;
++  const audioBitrateKbps = hasAudio ? audioKbps : 0;
+   const declaredPeak = (profile.bitrateKbps + audioBitrateKbps) * 1000;
+ 
+   return {

@@ -1,0 +1,9 @@
+{
+  "repository": "NicolaiSchmid/lawn",
+  "revision": "384280d9cabeaf6a4cf0516dd51bcc5ea86e4a8a",
+  "files": {
+    "progressive.patch": "8152697d723511b4f4142e05bcf601311dee4fdb2b77d92133460cbda7398a67",
+    "videotoolbox.patch": "ead635082d37b64a4904c88f1c4a93c16252d2e0de8eeeadbb85059401ceb72f",
+    "UPSTREAM-LICENSE": "71bc50a1d2c826369e5a38921e98d412e04e56213c7636cc8b8b1e5944d88e0a"
+  }
+}

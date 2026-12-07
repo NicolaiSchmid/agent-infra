@@ -86,6 +86,8 @@
       modules = [
         inputs.sops-nix.darwinModules.sops
         ./hosts/forge/configuration.nix
+        ./hosts/forge/hovod.nix
+        ./hosts/forge/lawn-media-worker.nix
         ./hosts/forge/prometheus-vm.nix
         ./hosts/forge/product-backup-retention.nix
       ];

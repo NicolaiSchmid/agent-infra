@@ -172,6 +172,7 @@ ssh atlas 'docker ps --filter name=hermes'
 
 - [Bootstrap](runbooks/bootstrap.md)
 - [Forge operations](runbooks/forge.md)
+- [Native Hovod on Forge](runbooks/hovod-forge.md)
 - [Atlas I/O priorities and build sweep](runbooks/atlas-build-sweep.md)
 - [Client-data stack demo on black (Convex, Garage, E2B, Traefik)](runbooks/black-client-data-demo.md)
 - [Historical: one/domovoi to black/atlas migration](runbooks/one-to-black-migration.md)
