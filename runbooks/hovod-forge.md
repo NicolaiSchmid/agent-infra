@@ -60,8 +60,9 @@ Hovod invitations alone do not grant network access.
 
 Open the dashboard and register your first account. It becomes owner of its
 organization. Upstream allows each open signup to create an organization; it
-does not make the first signup a global administrator. Register before sharing
-the node, then close public registration immediately:
+does not make the first signup a global administrator. **Registration does not
+close automatically after the first owner registers.** Register before sharing
+the node, then run these exact commands immediately after the owner registers:
 
 ```sh
 sudo /usr/bin/sed -i '' 's/^REGISTRATION_ENABLED=true$/REGISTRATION_ENABLED=false/' \
@@ -80,6 +81,11 @@ env file into a ticket or terminal transcript.
 All app/data processes run as `_hovod` (uid/gid 497). The root launchers read
 `/Users/Shared/hovod/private/runtime.env` (root:wheel, 0600), drop supplementary
 groups, gid and uid, then exec the service. Secrets never enter the Nix store.
+The state root and `garage/` parent remain root-owned; the service owns only
+`garage/meta`, `garage/data` and the other declared data directories. Activation
+opens every directory component with `O_NOFOLLOW` and changes permissions through
+its descriptor, never by following a service-controlled path. It rejects symlinks
+in all initialized paths. The Garage config is root-written and service-readable.
 Only the separate tailscaled/Serve launcher retains root. It uses its own
 state/socket below `/Users/Shared/hovod/tailscale`, not the app's system node.
 
@@ -96,6 +102,7 @@ and app credentials are installed. Redis requires a generated password.
 | `127.0.0.1:3900` | signed Garage S3 API |
 | `127.0.0.1:3901` | authenticated Garage RPC |
 | `127.0.0.1:3902` | Garage website, never directly exposed |
+| `127.0.0.1:3903` | token-authenticated Garage admin API, provisioning only |
 | `127.0.0.1:3905` | Hovod API and built dashboard |
 | `127.0.0.1:3910` | streaming HTTP gateway for Serve |
 
@@ -159,7 +166,10 @@ Each job has stdout and error files; a ten-minute launchd job retains seven comp
 rotations once a log reaches 10 MiB. Copy/truncate keeps service descriptors
 valid and can lose a few concurrent log lines during rotation. Root-only logs can contain request metadata and login links;
 do not publish raw logs. The generated runtime file also includes DB admin,
-app DB, Redis, JWT, API-key pepper, Garage RPC and S3 credentials. Changing the
+app DB, Redis, JWT, API-key pepper, Garage RPC/admin and S3 credentials. First-start
+S3 key import uses the authenticated loopback admin API, with the key in the
+request body and token in a header; no secret is passed in command-line arguments.
+The admin port is never routed through the gateway or Tailscale Serve. Changing the
 API-key pepper invalidates issued API keys. Do not regenerate this file against
 existing databases or Garage metadata. Automatic root-password repair is
 intentionally absent; restore the matching secrets from backup instead.
@@ -203,13 +213,22 @@ stop services without deleting state (running `bootout` prevents KeepAlive):
 for job in serve gateway worker api storage-init garage redis mariadb; do
   sudo launchctl bootout system/org.nixos.hovod-$job || true
 done
-sudo tar -cpf /Volumes/YOUR_ENCRYPTED_BACKUP/hovod-state.tar -C /Users/Shared hovod
-sudo chmod 600 /Volumes/YOUR_ENCRYPTED_BACKUP/hovod-state.tar
+sudo /bin/sh <<'ROOT'
+set -eu
+umask 077
+backup_dir=$(mktemp -d /Volumes/YOUR_ENCRYPTED_BACKUP/hovod.XXXXXX)
+chmod 700 "$backup_dir"
+tar -cpf "$backup_dir/hovod-state.tar" -C /Users/Shared hovod
+printf 'Private backup directory: %s\n' "$backup_dir"
+ROOT
 ```
 
 Use a mounted encrypted backup destination with sufficient free space, not
 another large copy on Forge's almost-full internal disk. Copy the running
-agent-infra revision alongside it. The tar contains secrets; keep it private.
+agent-infra revision alongside it. The root shell sets `umask 077` **before**
+creating the archive, inside a fresh root-owned 0700 directory, so the tar is
+0600 throughout writing. The tar contains secrets; keep it private. Do not copy
+it into a less restrictive directory.
 To restart, bootstrap the installed plist for each job (dependencies will wait):
 
 ```sh
@@ -221,7 +240,22 @@ done
 For code rollback switch to the prior reviewed agent-infra revision. An upstream
 migration may make old code incompatible: in that case stop these jobs again,
 move the current Hovod state aside, restore the **entire** matching backup, and
-switch to the saved revision. Never downgrade MariaDB's data format or mix an
+switch to the saved revision. Any restore staging must also stay private from
+its creation; after stopping the jobs, extract into a fresh root-owned directory:
+
+```sh
+sudo /bin/sh <<'ROOT'
+set -eu
+umask 077
+restore_dir=$(mktemp -d /Users/Shared/hovod-restore.XXXXXX)
+chmod 700 "$restore_dir"
+tar -xpf /Volumes/YOUR_ENCRYPTED_BACKUP/hovod.REPLACE/hovod-state.tar -C "$restore_dir"
+printf 'Private restore staging: %s\n' "$restore_dir"
+ROOT
+```
+
+Keep the staging directory 0700 while inspecting and installing the restored
+`hovod` tree. Never downgrade MariaDB's data format or mix an
 old DB with new Garage metadata/secrets. Preserve Tailscale state when possible;
 restoring its saved identity should not require sharing a new node.
 

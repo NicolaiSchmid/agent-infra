@@ -142,3 +142,22 @@ Lawn PR CI also built the Docker image with libx264 still the default.
 
 The isolated stack, its test tailscaled and SSH forward are stopped after
 acceptance. Synthetic fixtures/results may be removed from `/tmp` after review.
+
+## Security review follow-up
+
+Privileged setup now uses `O_DIRECTORY | O_NOFOLLOW` for every component and
+`fchown`/`fchmod` on opened directory descriptors. The Garage parent stays
+root-owned, with only `meta` and `data` service-owned; its config is root-written.
+Five targeted regression tests pass on Atlas and Forge, covering each initialized
+symlink path, a symlinked ancestor, a pathname swap after opening a directory,
+private env permissions, and HTTP provisioning without secret output.
+
+Forge configuration evaluation and `nix build --dry-run` passed with these
+changes, and the updated runtime wrapper built. An isolated user-owned Garage
+instance on ports 14900–14903 successfully imported the root-generated S3 key
+through its token-authenticated loopback admin API. A second initialization was
+idempotent, the stored key matched the generated secret, and captured logs
+contained neither the S3 secret nor the admin token. The instance was stopped.
+No activation, sudo operation or deployment was performed during this follow-up.
+Backup and restore examples now create private 0700 directories under a root
+shell with `umask 077` before writing any archive or staging extracted secrets.

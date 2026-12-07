@@ -8,6 +8,8 @@
   hovod = import ./hovod-package.nix {inherit pkgs;};
   runtime = pkgs.writeShellScript "hovod-runtime" ''
     export PATH=${lib.makeBinPath [pkgs.bash pkgs.coreutils pkgs.openssl pkgs.python3 pkgs.jq pkgs.curl pkgs.nodejs_22 pkgs.mariadb pkgs.redis pkgs.garage pkgs.ffmpeg pkgs.tailscale]}:/usr/bin:/bin:/usr/sbin:/sbin
+    export HOVOD_INITIALIZER=${./hovod/initialize.py}
+    export HOVOD_KEY_PROVISIONER=${./hovod/provision-key.py}
     export HOVOD_APP=${hovod}/lib/hovod
     export HOVOD_GATEWAY=${./hovod/gateway.mjs}
     export HOVOD_RUNTIME="$0"

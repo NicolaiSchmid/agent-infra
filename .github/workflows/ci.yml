@@ -37,6 +37,8 @@ jobs:
           python3 scripts/t3code-bootstrap.test.py
           python3 scripts/hosted-runner-runbook.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/june-alert.test.py
+      - name: Test Hovod initialization and secret handling
+        run: PYTHONDONTWRITEBYTECODE=1 python3 hosts/forge/hovod/security.test.py
       - name: Test Hovod tailnet gateway
         run: nix shell nixpkgs#nodejs_22 -c node --test hosts/forge/hovod/gateway.test.mjs
       - name: Check flake
