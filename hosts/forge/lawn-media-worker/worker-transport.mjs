@@ -1,6 +1,41 @@
-// Keep the canonical OAuth origin and signed S3 Host intact while connecting through
-// Tower's private compose gateway. No MagicDNS or tailnet container privileges needed.
-export function workerFetch(canonical, connect, fetchImpl = globalThis.fetch) {
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+// Node fetch discards a custom Host header. Use native HTTP only for the explicit
+// private transport so OAuth's canonical origin and S3's signed Host survive.
+function gatewayFetch(url, init) {
+  return new Promise((resolve, reject) => {
+    const request = (new URL(url).protocol === "https:" ? httpsRequest : httpRequest)(
+      url,
+      { method: init.method, headers: Object.fromEntries(init.headers), signal: init.signal },
+      (response) => {
+        const status = response.statusCode;
+        if ([301, 302, 303, 307, 308].includes(status)) {
+          response.resume();
+          reject(new Error("Private worker transport refuses redirects"));
+          return;
+        }
+        const headers = new Headers();
+        for (let i = 0; i < response.rawHeaders.length; i += 2)
+          headers.append(response.rawHeaders[i], response.rawHeaders[i + 1]);
+        const empty = init.method === "HEAD" || [204, 205, 304].includes(status);
+        if (empty) response.resume();
+        resolve(new Response(empty ? null : Readable.toWeb(response), { status, headers }));
+      },
+    );
+    request.on("error", reject);
+    if (init.body == null || typeof init.body === "string" || ArrayBuffer.isView(init.body))
+      request.end(init.body);
+    else
+      pipeline(Readable.from(init.body), request).catch(reject);
+  });
+}
+
+// No MagicDNS or tailnet container privileges needed. External origins retain
+// normal fetch behavior; the private hop never follows redirects.
+export function workerFetch(canonical, connect, fetchImpl = globalThis.fetch, privateFetch = gatewayFetch) {
   const origin = new URL(canonical).origin;
   if (!connect) return fetchImpl;
   const gateway = new URL(connect);
@@ -18,7 +53,7 @@ export function workerFetch(canonical, connect, fetchImpl = globalThis.fetch) {
     if (url.origin !== origin) return fetchImpl(input, init);
     const headers = new Headers(init.headers);
     headers.set("Host", url.host);
-    return fetchImpl(`${gateway.origin}${url.pathname}${url.search}`, {
+    return privateFetch(`${gateway.origin}${url.pathname}${url.search}`, {
       ...init,
       headers,
       redirect: "error",
