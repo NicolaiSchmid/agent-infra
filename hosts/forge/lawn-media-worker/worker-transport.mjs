@@ -6,6 +6,12 @@ import { pipeline } from "node:stream/promises";
 // Node fetch discards a custom Host header. Use native HTTP only for the explicit
 // private transport so OAuth's canonical origin and S3's signed Host survive.
 function gatewayFetch(url, init) {
+  let body = init.body;
+  if (body instanceof URLSearchParams) {
+    body = body.toString();
+    if (!init.headers.has("Content-Type"))
+      init.headers.set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8");
+  }
   return new Promise((resolve, reject) => {
     const request = (new URL(url).protocol === "https:" ? httpsRequest : httpRequest)(
       url,
@@ -26,10 +32,10 @@ function gatewayFetch(url, init) {
       },
     );
     request.on("error", reject);
-    if (init.body == null || typeof init.body === "string" || ArrayBuffer.isView(init.body))
-      request.end(init.body);
+    if (body == null || typeof body === "string" || ArrayBuffer.isView(body))
+      request.end(body);
     else
-      pipeline(Readable.from(init.body), request).catch(reject);
+      pipeline(Readable.from(body), request).catch(reject);
   });
 }
 
