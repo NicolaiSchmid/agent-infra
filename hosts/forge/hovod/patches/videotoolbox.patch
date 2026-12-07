@@ -1,0 +1,108 @@
+diff --git a/apps/api/src/env.ts b/apps/api/src/env.ts
+index f76ffba..a02e804 100644
+--- a/apps/api/src/env.ts
++++ b/apps/api/src/env.ts
+@@ -16,6 +16,7 @@ const CLOUD_REQUIRED = [
+ 
+ const envSchema = z.object({
+   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
++  HOST: z.string().default('0.0.0.0'),
+   PORT: z.coerce.number().default(3000),
+   DATABASE_URL: z.string().min(1),
+   REDIS_URL: z.string().default('redis://redis:6379'),
+diff --git a/apps/api/src/index.ts b/apps/api/src/index.ts
+index d755714..6f238ab 100644
+--- a/apps/api/src/index.ts
++++ b/apps/api/src/index.ts
+@@ -247,7 +247,7 @@ const start = async () => {
+     app.log.warn('Failed to configure S3 bucket (non-fatal — may need manual setup): ' + (err as Error).message);
+   }
+   await scheduleAnalyticsJobs();
+-  await app.listen({ port: env.PORT, host: '0.0.0.0' });
++  await app.listen({ port: env.PORT, host: env.HOST });
+   reconcile = startReconcileScheduler(app.log);
+ 
+   const dashboardMode = existsSync(dashboardDir) ? `built-in (:${env.PORT})` : appUrl;
+diff --git a/apps/worker/src/env.ts b/apps/worker/src/env.ts
+index 6d506ee..a33f90d 100644
+--- a/apps/worker/src/env.ts
++++ b/apps/worker/src/env.ts
+@@ -20,6 +20,8 @@ const envSchema = z.object({
+   /* ─── Cloud mode (plan quotas — self-host is unlimited) ── */
+   HOVOD_CLOUD: z.string().default('false').transform((v) => v === 'true' || v === '1'),
+ 
++  HOVOD_VIDEO_ENCODER: z.enum(['libx264', 'videotoolbox']).default('libx264'),
++
+   /* ─── Scaling (optional — auto-detected from hardware) ── */
+   WORKER_CONCURRENCY: z.coerce.number().int().min(1).optional(),
+   FFMPEG_THREADS: z.coerce.number().int().min(0).optional(),
+diff --git a/apps/worker/src/transcoding.ts b/apps/worker/src/transcoding.ts
+index cb596aa..a9347a5 100644
+--- a/apps/worker/src/transcoding.ts
++++ b/apps/worker/src/transcoding.ts
+@@ -146,15 +146,33 @@ export async function transcodeRendition(
+   const preset = proxy ? 'ultrafast' : MEDIUM_PRESET_QUALITIES.has(profile.quality) ? 'medium' : 'fast';
+   const audioKbps = proxy ? 48 : AUDIO_BITRATE_KBPS;
+   const toneMapped = shouldToneMap(source, capabilities);
+-  const videoFilter = buildVideoFilter(source, capabilities, {
++  const encoder = process.env.HOVOD_VIDEO_ENCODER ?? 'libx264';
++  if (encoder !== 'libx264' && encoder !== 'videotoolbox') {
++    throw new Error(`Unsupported HOVOD_VIDEO_ENCODER: ${encoder}`);
++  }
++  const videotoolbox = encoder === 'videotoolbox';
++  // HDR requires the existing CPU zscale/tonemap chain. Let the VT decoder
++  // download to software frames in that case; keep SDR frames on the GPU.
++  const hardwareScale = videotoolbox && !toneMapped && source.rotation === 0
++    && ['h264', 'hevc'].includes(source.videoCodec ?? '');
++  const ratio = Math.min(profile.width / source.width, profile.height / source.height);
++  const width = Math.max(2, Math.floor(source.width * ratio / 2) * 2);
++  const height = Math.max(2, Math.floor(source.height * ratio / 2) * 2);
++  const videoFilter = hardwareScale
++    ? `scale_vt=w=${width}:h=${height}`
++    : buildVideoFilter(source, capabilities, {
+     scale: `scale=w=${profile.width}:h=${profile.height}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+     forceYuv420p: true,
+   });
+   const hasAudio = source.audioStreamIndex !== null;
+   const playlistFile = path.join(renditionDir, 'index.m3u8');
+ 
++  const started = Date.now();
++  console.log(`[encoder:${profile.quality}] ${encoder}, ${hardwareScale ? 'scale_vt' : 'CPU filters'}, GOP=${gop}`);
+   await runFfmpeg([
+     '-y',
++    ...(videotoolbox ? ['-hwaccel', 'videotoolbox'] : []),
++    ...(hardwareScale ? ['-hwaccel_output_format', 'videotoolbox_vld'] : []),
+     '-i', sourcePath,
+     // Output option (after -i): limits the x264 encoder threads; before -i it would only
+     // configure the decoder and the hardware-adaptive thread budget would be inert.
+@@ -162,9 +180,9 @@ export async function transcodeRendition(
+     '-map', `0:${source.videoStreamIndex}`,
+     ...(hasAudio ? ['-map', `0:${source.audioStreamIndex}`] : ['-an']),
+     '-vf', videoFilter,
+-    '-c:v', 'libx264',
+-    '-preset', preset,
+-    '-crf', proxy ? '30' : '23',
++    ...(videotoolbox
++      ? ['-c:v', 'h264_videotoolbox', '-allow_sw', '0', '-b:v', `${profile.bitrateKbps}k`, '-bf', '0']
++      : ['-c:v', 'libx264', '-preset', preset, '-crf', proxy ? '30' : '23']),
+     '-maxrate', `${profile.bitrateKbps}k`,
+     '-bufsize', `${profile.bitrateKbps * 2}k`,
+     '-profile:v', profile.profile,
+@@ -172,8 +190,7 @@ export async function transcodeRendition(
+     // Keyframes aligned to segment boundaries (and nowhere else)
+     '-force_key_frames', `expr:gte(t,n_forced*${HLS_SEGMENT_SECONDS})`,
+     '-g', String(gop),
+-    '-keyint_min', String(gop),
+-    '-sc_threshold', '0',
++    ...(!videotoolbox ? ['-keyint_min', String(gop), '-sc_threshold', '0'] : []),
+     ...(hasAudio ? ['-c:a', 'aac', '-b:a', `${audioKbps}k`] : []),
+     '-f', 'hls',
+     '-hls_time', String(HLS_SEGMENT_SECONDS),
+@@ -181,6 +198,7 @@ export async function transcodeRendition(
+     '-hls_segment_filename', path.join(renditionDir, 'segment_%03d.ts'),
+     playlistFile,
+   ], { timeoutMs, label: profile.quality });
++  console.log(`[encoder:${profile.quality}] completed in ${((Date.now() - started) / 1000).toFixed(2)}s`);
+ 
+   /* Measure what was actually produced */
+   const dims = await probeOutputDimensions(playlistFile).catch(() => null)
