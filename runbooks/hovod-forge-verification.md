@@ -115,8 +115,8 @@ assuming a keyframe flag proves IDR.
 
 The shared browser loaded Hovod's real Watch page through an SSH-forwarded
 loopback gateway, loaded the bundled hls.js chunk, fetched master/rung/segments
-with HTTP 200, and advanced playback beyond 1.4 seconds with readyState 4 and
-no media error. This validates HTTP HLS playback; it does not validate the
+with HTTP 200, and completed playback (ended=true, currentTime=duration=9.621333 seconds),
+automatically reached 3840×2160, and had readyState 4 with no media error. This validates HTTP HLS playback; it does not validate the
 pending tailnet HTTPS certificate or node sharing.
 
 A separate presigned upload/download round-trip passed through the gateway's

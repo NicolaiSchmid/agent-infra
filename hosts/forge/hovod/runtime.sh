@@ -116,15 +116,26 @@ case "$mode" in
       done
       # The temp socket sits in a 0700 directory; TCP stays disabled until auth
       # is configured. Credentials go through stdin, never SQL argv/logs.
+      # A crash after ALTER USER but before the marker leaves initialized
+      # credentials. Authenticate with them on retry, otherwise use the fresh
+      # socket-only server's empty initial password.
+      if MYSQL_PWD="$DB_ADMIN_PASSWORD" mariadb --no-defaults --socket="$state/mysql/mysql.sock" -u root -e 'SELECT 1' >/dev/null 2>&1; then
+        export MYSQL_PWD="$DB_ADMIN_PASSWORD"
+      else
+        export MYSQL_PWD=''
+      fi
       mariadb --no-defaults --socket="$state/mysql/mysql.sock" -u root <<SQL
 CREATE DATABASE IF NOT EXISTS hovod;
 CREATE USER IF NOT EXISTS 'hovod'@'127.0.0.1' IDENTIFIED BY '$DB_PASSWORD';
 GRANT ALL PRIVILEGES ON hovod.* TO 'hovod'@'127.0.0.1';
+DELETE FROM mysql.global_priv WHERE User = 'root' AND Host <> 'localhost';
+FLUSH PRIVILEGES;
 ALTER USER 'root'@'localhost' IDENTIFIED BY '$DB_ADMIN_PASSWORD';
 SQL
       kill -TERM "$db_pid"
       wait "$db_pid"
       trap - EXIT
+      unset MYSQL_PWD
       touch "$state/mysql/.configured"
     fi
     exec mariadbd --no-defaults --datadir="$state/mysql" --socket="$state/mysql/mysql.sock" \
