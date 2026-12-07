@@ -1,10 +1,16 @@
 {
   "repository": "NicolaiSchmid/lawn",
-  "revision": "384280d9cabeaf6a4cf0516dd51bcc5ea86e4a8a",
+  "revision": "602fba9f9abf900f6da96fd5134a421f7e094cf1",
   "paths": "scripts/",
+  "additionalPaths": {
+    "mediaThumbnails.ts": "convex/mediaThumbnails.ts"
+  },
   "files": {
-    "media-worker.mjs": "d62353af90f206526299d29bb8123b3d9c7346497de6746a6bb75e74e2828e67",
-    "proxy-encode.mjs": "05e6054de25b4c7c7389a0b0c38e9652611c4befb8e64b9ee8271fd986f24934",
-    "credential-lock.mjs": "9472d6031e46c9f5913aa8913404e468d6eb98322b9b79d00e9c5e623358f1cc"
+    "media-worker.mjs": "4ed46697922154a0767179e838f4963be185d3654fc114a418e3b65cdfd4479f",
+    "proxy-encode.mjs": "62fc40581739430d3e45ba92ce688e3c7e90d7d684999bf5a7d07a072201fd9c",
+    "credential-lock.mjs": "9472d6031e46c9f5913aa8913404e468d6eb98322b9b79d00e9c5e623358f1cc",
+    "worker-transport.mjs": "36b6bc1e51da5320b1d222bfc28a19bf774ff7944deb14c0e622aadeb893201d",
+    "grid-render.mjs": "20dbe69d14200a2738a18dd1a19bd8394ab19814a23d648a3ffb5f1c502596c9",
+    "mediaThumbnails.ts": "e709cad56183f685f2f80c890ffc0e9ae3560f4b1aab5ccb0402d1faa4530e9b"
   }
 }

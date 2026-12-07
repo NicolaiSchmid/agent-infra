@@ -82,7 +82,8 @@ export function encodeArgs(source, rung, input, output, encoder = "software") {
   const args = ["-hide_banner", "-nostdin", "-y"];
   if (hardware) args.push("-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld");
   args.push("-i", input, "-map", `0:${source.video.index}`);
-  if (source.audio) args.push("-map", `0:${source.audio.index}`, "-c:a", "aac", "-b:a", "96k");
+  if (source.audio)
+    args.push("-map", `0:${source.audio.index}`, "-c:a", "aac", "-b:a", rung.audioBitrate || "96k");
   else args.push("-an");
   args.push("-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn");
   if (hardware) args.push("-vf", `scale_vt=w=${width}:h=${height}`, "-c:v", "h264_videotoolbox");
