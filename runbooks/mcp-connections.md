@@ -99,14 +99,37 @@ signatures, get the signed copy) without the web app.
   `openid profile email offline_access`, resource `https://mcp.attache.run/`. Consent can
   narrow the client (permissions, sensitive documents); signing needs
   `original`, `pages` and `write`.
-- **Register:** the gateway sandbox can't add servers. Add it once in June
-  (Settings → Integrations → add a remote MCP server with the endpoint above),
-  then authorise; afterwards `tools.search({ query: "signature" })` finds it.
-- **Files through the gateway:** the sandbox takes at most 20,000 characters of
-  code and drops embedded files, so never send or expect base64 PDFs there.
-  Upload with `prepare_upload` and `curl --data-binary @file.pdf '<upload_url>'`
-  from the agent's shell; download with `prepare_download` and
-  `curl -o out.pdf '<download_url>'` (one-use, 15 minutes).
+- **Register:** neither the gateway sandbox (`executor.mcp.addServer` answers
+  "not available to integration code") nor a June thread can add a server.
+  An organization admin adds it once on the organization's page in June (remote
+  MCP server, the endpoint above); then Connect on June's Integrations page and
+  approve the OAuth prompt. Registered 2026-12-09 as `mcp_attache_run`
+  (`tools.mcp_attache_run.user.personal.*`).
+- **Files through the gateway (Attaché decision M32):** the sandbox takes at
+  most 20,000 characters of code and drops embedded files, and June redacts
+  `token=` values in tool results, so a link Attaché makes reaches the agent
+  without its token. The agent makes the key itself and sends only its hash;
+  the key never passes the gateway:
+  ```sh
+  K=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')   # new key per link
+  H=$(printf %s "$K" | shasum -a 256 | cut -d' ' -f1)                 # key_sha256
+  # execute: prepare_upload({ workspace_id, files: [{ filename, size_bytes, sha256, key_sha256: H }] })
+  curl -sS --fail-with-body --data-binary @file.pdf "<upload_url>?token=$K"
+  # execute: prepare_download({ document_id, file_id, key_sha256: H })
+  curl -sS --fail-with-body -o out.pdf "<download_url>?token=$K"
+  ```
+  Never send or expect base64 PDFs through `execute`; a `.typ` of a few kB fits
+  `add_file` inline.
+- **Typst documents (recommended pattern, `docs/mcp.md` "Typst documents"):**
+  one Attaché document per contract, every step a file of it:
+  1. the `.typ` as `source` (`prepare_upload`, or `role: "source"` with
+     `document_id`);
+  2. each render with `prepare_upload` + `document_id`, `role: "rendered"`,
+     `derived_from: [<source file_id>]`, `derivation: { tool: "typst",
+     version, parameters: "--input price=… --input price_at=<timestamp>" }`,
+     `make_primary: true`;
+  3. the signed copy arrives as `signed` from the signing round, with the
+     audit log beside it.
 - **Signing round:** `docs/mcp.md` "Signing round" in the Attaché repository
   (`request_signature` with signer keys as the PDF names them, `signing_order`,
   `preview_signature_fields`, `send_signature_request` returns an approval link
