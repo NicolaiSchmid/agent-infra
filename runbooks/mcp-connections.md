@@ -71,6 +71,7 @@ via the connect link):
 | Stripe | `mcp_stripe_com` | mosaic. |
 | Subzero | `www_subzero_to` | drio. |
 | Mosaic | `mosaic_nicolaischmid_com` | already in June. |
+| Attaché | (added by hand, see below) | Nicolai's document vault and signing. Not registered yet on 2026-12-09. |
 
 Not yet in June: `vercel` (team `wasc`, API key) and `documenso_v2_api` were
 OpenAPI integrations on Executor Cloud; they come back through the vendors'
@@ -82,3 +83,30 @@ templates: `jwtTemplate` / `jwtTemplateContent` (read), `validateJwtTemplate`,
 `previewJwtTemplate` (render for a real user id), `upsertJwtTemplate`,
 `deleteJwtTemplate`. Environment ids come from `dashboardSession`; do not
 confuse `environment_…` with `client_…` ids.
+
+## Attaché (document vault, signing)
+
+Added 2026-12-09 for agents that run a signing round (upload a PDF, request
+signatures, get the signed copy) without the web app.
+
+- **Endpoint:** `https://apis-http.attache.run/mcp` (Streamable HTTP, stateless).
+- **Auth:** OAuth 2.1 with Dynamic Client Registration and PKCE (`S256`), public
+  client (`token_endpoint_auth_method: none`); authorization server
+  `https://apis-http.attache.run/auth` (metadata at
+  `/.well-known/oauth-protected-resource/mcp`); scopes `openid profile email
+  offline_access`, resource `https://apis-http.attache.run/mcp`. Consent can
+  narrow the client (permissions, sensitive documents); signing needs
+  `original`, `pages` and `write`.
+- **Register:** the gateway sandbox can't add servers. Add it once in June
+  (Settings → Integrations → add a remote MCP server with the endpoint above),
+  then authorise; afterwards `tools.search({ query: "signature" })` finds it.
+- **Files through the gateway:** the sandbox takes at most 20,000 characters of
+  code and drops embedded files, so never send or expect base64 PDFs there.
+  Upload with `prepare_upload` and `curl --data-binary @file.pdf '<upload_url>'`
+  from the agent's shell; download with `prepare_download` and
+  `curl -o out.pdf '<download_url>'` (one-use, 15 minutes).
+- **Signing round:** `docs/mcp.md` "Signing round" in the Attaché repository
+  (`request_signature` with signer keys as the PDF names them, `signing_order`,
+  `preview_signature_fields`, `send_signature_request` returns an approval link
+  for Nicolai, `get_signature_request`, then `prepare_download` of
+  `signed_file_id` and `audit_file_id`).
