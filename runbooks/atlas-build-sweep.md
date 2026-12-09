@@ -32,8 +32,8 @@ Two things keep atlas usable while agents build on it
   ones agents create in workspace clones, after 7 days without writes
   (`PURGE_DAYS`) when they have no modified or untracked files and no commit
   missing from every remote, and build output in workspace clones idle as
-  long. Logs `purge worktree <path>` only while the unit sets
-  `PURGE_DRY_RUN=1`.
+  long. Each removal logs `purge worktree <path>`. Active since 2026-12-09;
+  set `PURGE_DRY_RUN=1` on the unit to make it log only again.
 
 ## Check
 
