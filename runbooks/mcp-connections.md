@@ -89,12 +89,14 @@ confuse `environment_…` with `client_…` ids.
 Added 2026-12-09 for agents that run a signing round (upload a PDF, request
 signatures, get the signed copy) without the web app.
 
-- **Endpoint:** `https://apis-http.attache.run/mcp` (Streamable HTTP, stateless).
+- **Endpoint:** `https://mcp.attache.run/` (Streamable HTTP, stateless; since
+  2026-12-09, Attaché decision M31). `https://apis-http.attache.run/mcp` stays
+  served for connections made before.
 - **Auth:** OAuth 2.1 with Dynamic Client Registration and PKCE (`S256`), public
   client (`token_endpoint_auth_method: none`); authorization server
-  `https://apis-http.attache.run/auth` (metadata at
-  `/.well-known/oauth-protected-resource/mcp`); scopes `openid profile email
-  offline_access`, resource `https://apis-http.attache.run/mcp`. Consent can
+  `https://apis-http.attache.run/auth` (resource metadata at
+  `https://mcp.attache.run/.well-known/oauth-protected-resource`); scopes
+  `openid profile email offline_access`, resource `https://mcp.attache.run/`. Consent can
   narrow the client (permissions, sensitive documents); signing needs
   `original`, `pages` and `write`.
 - **Register:** the gateway sandbox can't add servers. Add it once in June
