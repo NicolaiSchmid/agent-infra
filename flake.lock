@@ -23,11 +23,11 @@
     "dotfiles-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1794911423,
-        "narHash": "sha256-M9PzyTYjPt1cJaJyZGgZbTeDZm29k4yL5winPHZKVZs=",
+        "lastModified": 1796829099,
+        "narHash": "sha256-IU6DhFNheOW/MSgbnpqSuesTPNt4F4+OvQjaiO0q4Ow=",
         "owner": "NicolaiSchmid",
         "repo": "dotfiles-nix",
-        "rev": "0fbc8c0463ade8c0773205cf20fa8905b727d7c4",
+        "rev": "2b0fc8c79029b0daeca1c6dd5949366aa67d6903",
         "type": "github"
       },
       "original": {
