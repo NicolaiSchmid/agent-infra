@@ -45,6 +45,24 @@ in {
     ];
   };
   boot.growPartition = true;
+  # The state XFS (/srv/agents-state) shut down three times on 2026-12-07
+  # under 6.18.38 ("Corruption of in-memory data (0x8) detected at
+  # xfs_defer_finish_noroll", no on-disk damage found by xfs_repair). That is
+  # the parent-pointer bug fixed upstream by 8e4ebb6afaa3 ("xfs: initialise
+  # args->total for parent pointer updates"): args->total stays 0, the first
+  # attr fork growth wraps it, the free-space check is skipped, and an AG with
+  # no free blocks returns ENOSPC inside a deferred op -> shutdown. The state
+  # fs has parent=1 and AGs 0-14 nearly full, and pnpm/bun hardlink heavily.
+  # Neither 6.18.38 nor linuxPackages_latest (7.1.3) in this pin carries the
+  # fix, so apply Greg's 6.18.y backport (stable c66e138af626) to the LTS
+  # kernel. Drop this once the pinned 6.18.y includes it.
+  boot.kernelPackages = pkgs.linuxPackages_6_18;
+  boot.kernelPatches = [
+    {
+      name = "xfs-parent-args-total";
+      patch = ./xfs-parent-args-total.patch;
+    }
+  ];
   boot.kernelParams = [
     "console=ttyS0,115200"
     "console=tty0"
@@ -222,6 +240,12 @@ in {
       MemoryLow = "14G";
     };
   };
+
+  # Hermes is archived (2026-12): keep its module and its data under
+  # /srv/agents-state/hermes, but run none of its units.
+  systemd.services.hermes-image.enable = false;
+  systemd.services.hermes.enable = false;
+  systemd.services.hermes-serve.enable = false;
 
   systemd.services.hermes.serviceConfig.ExecStart = lib.mkForce ''
     ${pkgs.docker}/bin/docker run --rm --name hermes \

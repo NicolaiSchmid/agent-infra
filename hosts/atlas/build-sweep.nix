@@ -15,9 +15,9 @@ in {
       Type = "oneshot";
       ExecStart = "${sweep}/bin/atlas-build-sweep";
       StateDirectory = "atlas-build-sweep";
-      # Whole-worktree removal (steps 3-5 of build-sweep.sh) only logs until
-      # the first runs were reviewed; drop this to make it act.
-      Environment = ["PURGE_DRY_RUN=1"];
+      # Whole-worktree removal (steps 3-5 of build-sweep.sh) acts since
+      # 2026-12-09, after the dry-run logs were reviewed. Set
+      # PURGE_DRY_RUN=1 here to make it log only again.
       # Runs as root (it reads every process's cwd and environment) but can
       # only write where build output lives.
       ProtectSystem = "strict";
