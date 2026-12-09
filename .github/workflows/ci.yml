@@ -25,7 +25,9 @@ jobs:
   nix:
     # Atlas includes large tool bundles; use the organization's Linux runner pool.
     runs-on: ubicloud-standard-8
-    timeout-minutes: 45
+    # atlas carries a kernel patch (XFS fix), so a cold cache builds the kernel
+    # from source; that alone takes longer than 45 minutes.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v17
