@@ -71,6 +71,7 @@ via the connect link):
 | Stripe | `mcp_stripe_com` | mosaic. |
 | Subzero | `www_subzero_to` | drio. |
 | Mosaic | `mosaic_nicolaischmid_com` | already in June. |
+| Attaché | (added by hand, see below) | Nicolai's document vault and signing. Not registered yet on 2026-12-09. |
 
 Not yet in June: `vercel` (team `wasc`, API key) and `documenso_v2_api` were
 OpenAPI integrations on Executor Cloud; they come back through the vendors'
@@ -82,3 +83,55 @@ templates: `jwtTemplate` / `jwtTemplateContent` (read), `validateJwtTemplate`,
 `previewJwtTemplate` (render for a real user id), `upsertJwtTemplate`,
 `deleteJwtTemplate`. Environment ids come from `dashboardSession`; do not
 confuse `environment_…` with `client_…` ids.
+
+## Attaché (document vault, signing)
+
+Added 2026-12-09 for agents that run a signing round (upload a PDF, request
+signatures, get the signed copy) without the web app.
+
+- **Endpoint:** `https://mcp.attache.run/` (Streamable HTTP, stateless; since
+  2026-12-09, Attaché decision M31). `https://apis-http.attache.run/mcp` stays
+  served for connections made before.
+- **Auth:** OAuth 2.1 with Dynamic Client Registration and PKCE (`S256`), public
+  client (`token_endpoint_auth_method: none`); authorization server
+  `https://apis-http.attache.run/auth` (resource metadata at
+  `https://mcp.attache.run/.well-known/oauth-protected-resource`); scopes
+  `openid profile email offline_access`, resource `https://mcp.attache.run/`. Consent can
+  narrow the client (permissions, sensitive documents); signing needs
+  `original`, `pages` and `write`.
+- **Register:** neither the gateway sandbox (`executor.mcp.addServer` answers
+  "not available to integration code") nor a June thread can add a server.
+  An organization admin adds it once on the organization's page in June (remote
+  MCP server, the endpoint above); then Connect on June's Integrations page and
+  approve the OAuth prompt. Registered 2026-12-09 as `mcp_attache_run`
+  (`tools.mcp_attache_run.user.personal.*`).
+- **Files through the gateway (Attaché decision M32):** the sandbox takes at
+  most 20,000 characters of code and drops embedded files, and June redacts
+  `token=` values in tool results, so a link Attaché makes reaches the agent
+  without its token. The agent makes the key itself and sends only its hash;
+  the key never passes the gateway:
+  ```sh
+  K=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')   # new key per link
+  H=$(printf %s "$K" | shasum -a 256 | cut -d' ' -f1)                 # key_sha256
+  # execute: prepare_upload({ workspace_id, files: [{ filename, size_bytes, sha256, key_sha256: H }] })
+  curl -sS --fail-with-body --data-binary @file.pdf "<upload_url>?token=$K"
+  # execute: prepare_download({ document_id, file_id, key_sha256: H })
+  curl -sS --fail-with-body -o out.pdf "<download_url>?token=$K"
+  ```
+  Never send or expect base64 PDFs through `execute`; a `.typ` of a few kB fits
+  `add_file` inline.
+- **Typst documents (recommended pattern, `docs/mcp.md` "Typst documents"):**
+  one Attaché document per contract, every step a file of it:
+  1. the `.typ` as `source` (`prepare_upload`, or `role: "source"` with
+     `document_id`);
+  2. each render with `prepare_upload` + `document_id`, `role: "rendered"`,
+     `derived_from: [<source file_id>]`, `derivation: { tool: "typst",
+     version, parameters: "--input price=… --input price_at=<timestamp>" }`,
+     `make_primary: true`;
+  3. the signed copy arrives as `signed` from the signing round, with the
+     audit log beside it.
+- **Signing round:** `docs/mcp.md` "Signing round" in the Attaché repository
+  (`request_signature` with signer keys as the PDF names them, `signing_order`,
+  `preview_signature_fields`, `send_signature_request` returns an approval link
+  for Nicolai, `get_signature_request`, then `prepare_download` of
+  `signed_file_id` and `audit_file_id`).
