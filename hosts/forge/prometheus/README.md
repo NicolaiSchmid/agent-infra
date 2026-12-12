@@ -66,6 +66,28 @@ automatically), smoke-test it with a copy of config.yaml and an *empty* auth dir
 (no token refresh can rotate the live logins), then retag it as `:local` and
 `docker compose up -d --no-build --no-deps cli-proxy-api`.
 
+## Model catalog override (gpt-6.3-astra)
+
+CLIProxyAPI only routes models its registry knows. Its catalogs refresh from
+`router-for-me/models` every 3 h, which did not list GPT-6.3 on 2026-12-12
+(nor did v8.1.21's embedded catalog), while the ChatGPT Codex backend already
+served `gpt-6.3-astra` to our Pro account. The live `config.yaml` therefore
+points both catalogs at local copies (hot-reloaded, no restart):
+
+```yaml
+models:
+  catalog: "/CLIProxyAPI/usage/catalog/models.json"
+  codex-catalog: "/CLIProxyAPI/usage/catalog/codex_client_models.json"
+```
+
+The files under `/opt/prometheus/usage/catalog/` are upstream's catalogs plus
+a `gpt-6.3-astra` entry (codex-pro/plus/team cloned from `gpt-6.2-astra`;
+the Codex client entry taken from the backend's `/backend-api/codex/models`).
+Its `ultra`/`persistent` reasoning levels are omitted because the proxy's
+thinking normalizer does not know them yet. Local sources never fall back to
+upstream, so delete the `models:` block (and the directory) once upstream
+lists GPT-6.3; until then new upstream models will not appear.
+
 ## Sign in accounts
 
 The image also includes [Codex Auto Reset](https://github.com/JefferyZhang2019/cpa-plugin-codex-auto-reset)
