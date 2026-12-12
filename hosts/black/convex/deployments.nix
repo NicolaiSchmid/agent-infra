@@ -58,6 +58,13 @@
         # 2026-11-13, so a 4 GB heap would not fit in 8G. The slice is 12G since
         # 2026-11-19; the heap limit stays until a deploy needs more.
         NODE_OPTIONS = "--max-old-space-size=2560";
+        # Two glibc malloc arenas instead of one per thread (91 threads on 16
+        # CPUs). From 2026-12-01 to 2026-12-12 the backend grew about 40 MB/min
+        # after every restart into fully used 64 MB per-thread arenas (8.0 GB
+        # private heap, no jemalloc in the binary) until the nightly backup's
+        # export pushed the slice past 12G: OOM kills 12-07, 12-08, 12-10 and
+        # 12-12 around 02:35-03:00 UTC, and 12-11 during a deploy push.
+        MALLOC_ARENA_MAX = "2";
       };
     };
     # The MODUS AI token gateway. 1536m since 2026-11-09: its Node actions
