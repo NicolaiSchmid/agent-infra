@@ -65,6 +65,15 @@
         # export pushed the slice past 12G: OOM kills 12-07, 12-08, 12-10 and
         # 12-12 around 02:35-03:00 UTC, and 12-11 during a deploy push.
         MALLOC_ARENA_MAX = "2";
+        # Web chat turns run as scheduled actions since the detached-turns
+        # change (june .plans/2026-12-12-turn-lifecycle-state-machine.md) and
+        # hold a scheduler slot for their whole length. At the default 8, eight
+        # long turns would queue titles, stream collection and approval
+        # continuations behind them; 32 stays below the V8 action ceiling.
+        SCHEDULED_JOB_EXECUTION_PARALLELISM = "32";
+        # Pinned so an image bump cannot lower the turn ceiling below the
+        # Node executor's 1800 s.
+        V8_ACTION_USER_TIMEOUT_SECS = "1800";
       };
     };
     # The MODUS AI token gateway. 1536m since 2026-11-09: its Node actions
