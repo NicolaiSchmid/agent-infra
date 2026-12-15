@@ -204,9 +204,7 @@ in {
           include = ["/var/lib/docker/containers/*/*-json.log*"];
           read_from = "beginning";
           # Files are read fairly, not oldest first: one busy container must
-          # not hold up the others until Docker rotates their output away. A
-          # line split exactly across a rotation, read while catching up, can
-          # therefore arrive as two events (docker_joined).
+          # not hold up the others until Docker rotates their output away.
           # Let go of a rotated file after 10 minutes, so a file Docker
           # deleted does not keep its space on black's full disk.
           rotate_wait_secs = 600;
@@ -258,9 +256,10 @@ in {
         docker_joined = {
           type = "reduce";
           inputs = ["docker_parsed"];
-          # Per container and output, not per file: a rotation can fall
-          # between two fragments of one line.
-          group_by = ["cid" "output"];
+          # Per file and output: rotated files are read side by side, so
+          # joining across files could merge unrelated lines. A line split
+          # exactly across a rotation arrives as two events instead.
+          group_by = ["file" "output"];
           merge_strategies.log = "concat_raw";
           # 64 fragments of 16 KiB: a line never grows past 1 MiB here, well
           # under VictoriaLogs' 2 MB (a longer one continues in the next
