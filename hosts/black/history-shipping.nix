@@ -113,7 +113,8 @@
     runtimeInputs = [config.virtualisation.docker.package pkgs.coreutils pkgs.diffutils pkgs.systemd pkgs.util-linux];
     text = ''
       dir=$(dirname ${containersCsv})
-      mkdir -p "$dir"
+      state=/var/lib/vector-containers
+      mkdir -p "$dir" "$state"
       tmp=$(mktemp "$dir/.containers.XXXXXX")
       echo "id,name,project,service" > "$tmp"
       if ! docker ps -a --no-trunc --format '{{.ID}},{{.Names}},{{.Label "com.docker.compose.project"}},{{.Label "com.docker.compose.service"}}' >> "$tmp"; then
@@ -122,26 +123,32 @@
         if [ -e ${containersCsv} ]; then rm -f "$tmp"; exit 0; fi
       fi
       chmod 0644 "$tmp"
-      if cmp -s "$tmp" ${containersCsv}; then
-        rm -f "$tmp"
+      if cmp -s "$tmp" ${containersCsv}; then rm -f "$tmp"; else mv "$tmp" ${containersCsv}; fi
+
+      if [ "''${1:-}" = --starting ]; then
+        # Vector is about to start and load this table.
+        cp ${containersCsv} "$dir/loaded.csv"
         exit 0
       fi
-      # Every container seen for the first time, into the journal and so
-      # into the history: a lasting id-to-name record for the lines a new
-      # container wrote before this table knew it (runbooks/observability.md).
-      if [ -e ${containersCsv} ]; then
-        new=$(comm -13 <(sort ${containersCsv}) <(sort "$tmp"))
-      else
-        new=$(tail -n +2 "$tmp")
+
+      # Every container not logged before, into the journal and so into the
+      # history: a lasting id-to-name record for the lines a new container
+      # wrote before this table knew it (runbooks/observability.md).
+      touch "$state/logged"
+      new=$(comm -13 <(sort "$state/logged") <(tail -n +2 ${containersCsv} | sort))
+      if [ -n "$new" ]; then
+        while IFS=, read -r id name project service; do
+          logger -t container-map "container_id=$id name=$name project=$project service=$service"
+        done <<<"$new"
+        sort -u "$state/logged" - <<<"$new" > "$state/logged.tmp"
+        mv "$state/logged.tmp" "$state/logged"
       fi
-      printf '%s\n' "$new" | while IFS=, read -r id name project service; do
-        [ -n "$id" ] && [ "$id" != id ] || continue
-        logger -t container-map "container_id=$id name=$name project=$project service=$service"
-      done
-      mv "$tmp" ${containersCsv}
-      # Vector loads enrichment tables at start and on reload.
-      if [ "''${1:-}" != --no-reload ]; then
+
+      # Vector loads the table at start and on reload; until a reload
+      # succeeds, every run tries again.
+      if ! cmp -s ${containersCsv} "$dir/loaded.csv"; then
         systemctl try-reload-or-restart vector.service
+        cp ${containersCsv} "$dir/loaded.csv"
       fi
     '';
   };
@@ -384,7 +391,7 @@ in {
         SupplementaryGroups = ["systemd-journal"];
         AmbientCapabilities = lib.mkForce ["CAP_DAC_READ_SEARCH"];
         CapabilityBoundingSet = ["CAP_DAC_READ_SEARCH"];
-        ExecStartPre = "+${containersTable}/bin/vector-containers --no-reload";
+        ExecStartPre = "+${containersTable}/bin/vector-containers --starting";
         Slice = "metrics.slice";
         MemoryMax = "192M";
         CPUQuota = "25%";
@@ -434,6 +441,8 @@ in {
     // {
       vector-containers = {
         description = "Refresh Vector's container name table";
+        # The journal source must be reading before the map lines go out.
+        after = ["vector.service"];
         serviceConfig = {
           Type = "oneshot";
           ExecStart = "${containersTable}/bin/vector-containers";
