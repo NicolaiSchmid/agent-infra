@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sys
 from pathlib import Path
 import subprocess
@@ -44,6 +45,8 @@ def main():
     p.add_argument('--receipt', required=True, type=Path,
                    help='where the non-sensitive receipt goes; must be outside ARCHIVE, which is deleted')
     a = p.parse_args()
+    # A terminated drill unwinds like a failed one, so its cleanup runs.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     root = a.archive.resolve()
     receipt_path = a.receipt.resolve()
     if receipt_path.is_relative_to(root):
@@ -199,10 +202,24 @@ def drill(root, cli, leftovers):
         raise
     finally:
         # Only resources created by this invocation; never global prune.
-        # Both count as left over until a listing confirms they are gone, even if
-        # a Docker command raises on the way.
-        pending = {f'container {name}': (['rm', '-f', '-v', name], ['ps', '-a', '-q', '--filter', f'name=^/{name}$']),
-                   f'network {network}': (['network', 'rm', network], ['network', 'ls', '-q', '--filter', f'name=^{network}$'])}
+        # The backend wrote the restored database as its own user; a named helper
+        # with the same image removes it, so the directory can be deleted
+        # without root. Whether files are left is checked once the whole
+        # directory is removed.
+        helper = name + '-cleanup'
+        try:
+            subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True)
+            subprocess.run(['docker', 'run', '--rm', '--name', helper, '--network', 'none',
+                            '--entrypoint', '/bin/sh',
+                            '--mount', f'type=bind,source={work / "data"},target=/data',
+                            image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
+        except Exception:
+            pass
+        # Every Docker resource counts as left over until a listing confirms it
+        # is gone, even if a Docker command raises on the way.
+        pending = {f'container {c}': (['rm', '-f', '-v', c], ['ps', '-a', '-q', '--filter', f'name=^/{c}$'])
+                   for c in (name, helper)}
+        pending[f'network {network}'] = (['network', 'rm', network], ['network', 'ls', '-q', '--filter', f'name=^{network}$'])
         leftovers.extend(pending)
         for label, (remove, listing) in pending.items():
             try:
@@ -212,16 +229,6 @@ def drill(root, cli, leftovers):
                     leftovers.remove(label)
             except Exception:
                 pass
-        # The backend wrote the restored database as its own user; remove it with
-        # the same image so the directory can be deleted without root. Whether
-        # anything is left is checked once the whole directory is removed.
-        try:
-            subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
-                            '--mount', f'type=bind,source={work / "data"},target=/data',
-                            image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
-        except Exception:
-            pass
-
 
 if __name__ == '__main__':
     main()
