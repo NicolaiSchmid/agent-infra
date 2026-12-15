@@ -1,0 +1,108 @@
+# OpenTelemetry Collector on black (metrics.nix, metrics/compose.yaml): the
+# one metrics endpoint the status checker scrapes, https://metrics.modusservice.com/metrics
+# (june repository, .plans/2026-12-15-latency-monitoring.md, step 4).
+#
+# It scrapes the Prometheus endpoint of June's and the gateway's production
+# Convex backends (DISABLE_METRICS_ENDPOINT=false in convex/deployments.nix)
+# over the traefik-public network, reads black's own CPU, load, memory, disk
+# and filesystem figures from the host's /proc and /sys, and serves both as
+# Prometheus text behind a bearer key.
+#
+# Technical state only, never client data (june repository,
+# .plans/2026-12-09-status-pages.md, "No client data leaves black"): only the
+# metrics in `keep` below leave black, with only the labels in `labelkeep`.
+# Convex labels these by function type, runtime, status, HTTP route and
+# syscall; none of them carries an id, a function argument, a user or a firm.
+# A metric or label that is not listed is dropped before export.
+
+extensions:
+  bearertokenauth:
+    # One key per line; any one is accepted. Reloaded when the file changes
+    # (runbooks/black-metrics.md, "Rotate the key").
+    filename: /run/metrics-key/token
+
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: convex
+          scrape_interval: 15s
+          scrape_timeout: 10s
+          static_configs:
+            - targets: ["convex-june-prod-backend-1:3210"]
+              labels: {deployment: june-prod}
+            - targets: ["convex-modus-gateway-prod-backend-1:3210"]
+              labels: {deployment: modus-gateway-prod}
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              # Function latency split into queue, permit wait and run time;
+              # database commits from submission to persistence; HTTP
+              # handling; sync and subscription lag; the scheduler's backlog;
+              # Node actions; timeouts and rejections.
+              regex: "(udf_service_request_seconds|udf_queue_seconds|udf_async_syscall_seconds|udf_fetch_seconds|udf_user_timeout_total|udf_system_timeout_total|udf_execute_full_total|udf_rejected_before_execution_total|application_function_runner_(total|wait|run)_seconds|application_function_runner_wait_timeout_total|function_runner_begin_tx_seconds|database_commit_(seconds|queue_seconds|client_seconds|persisted_seconds|persistence_write_seconds)|database_committer_full_total|database_subscription_invalidation_lag_seconds|sync_mutation_queue_seconds|sync_query_invalidation_lag_seconds|http_handle_duration_seconds|scheduled_job_backlog_seconds|node_executor_total_seconds|node_executor_cold_start_total)(_bucket|_sum|_count)?"
+            - action: labelkeep
+              regex: "__name__|job|instance|le|deployment|status|udf_type|runtime|endpoint|method|syscall|reason|env_type"
+  host_metrics:
+    root_path: /hostfs
+    collection_interval: 15s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.time: {enabled: true}
+      load: {}
+      memory: {}
+      disk:
+        include:
+          devices: ["nvme0n1", "nvme1n1"]
+          match_type: strict
+      filesystem:
+        include_mount_points:
+          mount_points: ["/"]
+          match_type: strict
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 96
+    spike_limit_mib: 24
+  # Per-CPU series would multiply the export by 16; the checker needs the
+  # host's total by state (user, system, wait, ...), so CPU time is summed
+  # over CPUs. Every other host label not listed here is dropped.
+  transform/host:
+    error_mode: ignore
+    metric_statements:
+      - context: metric
+        statements:
+          - aggregate_on_attributes("sum", ["state"]) where name == "system.cpu.time"
+      - context: datapoint
+        statements:
+          - keep_keys(attributes, ["state", "device", "direction", "mountpoint", "type"])
+          - set(attributes["deployment"], "black")
+  batch: {}
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    auth:
+      authenticator: bearertokenauth
+    # Cumulative series that stop changing are dropped after this long.
+    metric_expiration: 10m
+    without_scope_info: true
+
+service:
+  extensions: [bearertokenauth]
+  telemetry:
+    logs:
+      level: warn
+    metrics:
+      level: none
+  pipelines:
+    metrics/convex:
+      receivers: [prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    metrics/host:
+      receivers: [host_metrics]
+      processors: [memory_limiter, transform/host, batch]
+      exporters: [prometheus]

@@ -1,0 +1,90 @@
+# black's metrics for the MODUS status checker (june repository,
+# .plans/2026-12-15-latency-monitoring.md, step 4): one OpenTelemetry
+# Collector (metrics/compose.yaml, metrics/otelcol.yaml) that scrapes the
+# production Convex backends' Prometheus endpoints and black's own host
+# figures, served as https://metrics.modusservice.com/metrics behind a
+# bearer key. Operations: runbooks/black-metrics.md.
+#
+# - Technical state only, never client data: the allowlists in
+#   otelcol.yaml decide what leaves black.
+# - The key: <stateDir>/metrics/key/token, generated once (64 hex
+#   characters), readable only by root and the collector's user;
+#   `black-metrics-key` prints it for the checker's BLACK_METRICS_KEY.
+# - metrics.slice, outside client-data.slice: a hard 160M ceiling of its
+#   own, so the collector cannot add to the Convex backends' memory pressure.
+{stateDir}: {
+  config,
+  pkgs,
+  ...
+}: let
+  hostname = "metrics.modusservice.com";
+  # The collector image's user (otel/opentelemetry-collector-contrib).
+  collectorUid = 10001;
+  dir = "${stateDir}/metrics";
+  keyDir = "${dir}/key";
+  keyFile = "${keyDir}/token";
+  envFile = pkgs.writeText "black-metrics.env" ''
+    METRICS_CONFIG=${./metrics/otelcol.yaml}
+    METRICS_KEY_DIR=${keyDir}
+    METRICS_PORT=13300
+    METRICS_HOST=${hostname}
+  '';
+  docker = "${config.virtualisation.docker.package}/bin/docker";
+  compose = "${docker} compose -p black-metrics --project-directory ${dir} -f ${./metrics/compose.yaml} --env-file ${envFile}";
+
+  printKey = pkgs.writeShellApplication {
+    name = "black-metrics-key";
+    text = ''
+      # The key on the file's first line: the one the checker should send
+      # (one key per line; runbooks/black-metrics.md, "Rotate the key").
+      read -r key _ < ${keyFile}
+      printf '%s' "$key"
+    '';
+  };
+in {
+  systemd.slices.metrics = {
+    description = "Metrics collector for the status checker";
+    sliceConfig = {
+      MemoryMax = "160M";
+      MemoryHigh = "160M";
+      MemorySwapMax = "0";
+      CPUQuota = "25%";
+      CPUWeight = 10;
+      IOWeight = 10;
+    };
+  };
+
+  systemd.tmpfiles.rules = ["d ${dir} 0700 root root -"];
+
+  environment.systemPackages = [printKey];
+
+  systemd.services.black-metrics = {
+    description = "OpenTelemetry Collector for the status checker";
+    wantedBy = ["multi-user.target"];
+    # Traefik creates traefik-public; the Convex backends are scraped by name.
+    after = ["docker.service" "traefik.service" "metrics.slice"];
+    requires = ["docker.service" "metrics.slice"];
+    reloadIfChanged = true;
+    path = [pkgs.openssl pkgs.coreutils];
+    preStart = ''
+      # The collector runs as ${toString collectorUid}: it may enter the key's
+      # directory and read the key, nothing else under ${dir}.
+      install -d -m 0750 -o root -g ${toString collectorUid} ${keyDir}
+      if [ ! -s ${keyFile} ]; then
+        umask 077
+        printf '%s' "$(openssl rand -hex 32)" > ${keyFile}.tmp
+        mv ${keyFile}.tmp ${keyFile}
+      fi
+      chown root:${toString collectorUid} ${keyFile}
+      chmod 0440 ${keyFile}
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      TimeoutStartSec = "5min";
+      ExecStart = "${compose} up -d --wait --remove-orphans";
+      ExecReload = "${compose} up -d --wait --remove-orphans";
+      ExecStop = "${compose} down";
+    };
+  };
+}
