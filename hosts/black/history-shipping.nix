@@ -73,17 +73,32 @@
         static_configs = [{targets = ["127.0.0.1:${toString ports.collector}"];}];
         authorization.credentials_file = vmagentKey;
         scrape_timeout = "12s";
+        # The collector's copy of the shippers' delivery counters is for the
+        # pager; the history gets them in full from the job below.
+        metric_relabel_configs = [
+          {
+            source_labels = ["job"];
+            regex = "shippers";
+            action = "drop";
+          }
+        ];
       }
       {
         job_name = "shippers";
         static_configs = [
           {
             targets = ["127.0.0.1:${toString ports.vmagent}"];
-            labels.shipper = "vmagent";
+            labels = {
+              deployment = "black";
+              shipper = "vmagent";
+            };
           }
           {
             targets = ["127.0.0.1:${toString ports.vectorMetrics}"];
-            labels.shipper = "vector";
+            labels = {
+              deployment = "black";
+              shipper = "vector";
+            };
           }
         ];
       }

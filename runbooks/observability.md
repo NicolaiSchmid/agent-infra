@@ -32,8 +32,11 @@ service; do not paste them into tickets, PRs or chats outside MODUS.
 | Convex function logs | `/api/stream_function_logs` of `june-prod` and `modus-gateway-prod` | one poller per deployment, through Vector | seconds |
 
 While the history host is unreachable, vmagent and Vector buffer on black's
-disk, up to 2 GiB each, and send the backlog when it is back. Beyond that
-they drop the newest data and count it (delivery counters, below).
+disk, up to 2 GiB each, and send the backlog when it is back. When a buffer
+is full they lose data differently, and count it (delivery counters,
+below): vmagent drops the **oldest** buffered metrics to make room, so the
+start of a long outage is missing; Vector drops the **newest** logs, so its
+end is missing.
 `hosts/black/history-shipping.nix` has the details.
 
 ## Label conventions
