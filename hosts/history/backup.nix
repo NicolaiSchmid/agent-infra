@@ -104,9 +104,12 @@
       # watermark moves.
       days=$(find "$partitions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
       days=$(printf '%s\n' "$days" | sort -r)
+      # What the backup has complete; a day missing there is uploaded again
+      # even if it did not change.
+      complete=$(rclone lsf ${remote}/victorialogs/complete/)
       for day in $days; do
         dir="$partitions/$day"
-        if [ -e "$stamp_file" ]; then
+        if [ -e "$stamp_file" ] && printf '%s\n' "$complete" | grep -qx "$day"; then
           # Merges remove parts while find walks; that is not an error.
           changed=$(find "$dir" -ignore_readdir_race -newer "$stamp_file" -print -quit)
           if [ -z "$changed" ]; then

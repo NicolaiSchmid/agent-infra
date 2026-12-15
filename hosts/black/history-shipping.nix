@@ -201,6 +201,9 @@ in {
           type = "file";
           include = ["/var/lib/docker/containers/*/*-json.log*"];
           read_from = "beginning";
+          # Rotated files before the current one, so a line split across a
+          # rotation is joined in order (docker_joined).
+          oldest_first = true;
           max_line_bytes = 2000000;
         };
         convex = {
