@@ -113,10 +113,12 @@
       dir=$(dirname ${containersCsv})
       mkdir -p "$dir"
       tmp=$(mktemp "$dir/.containers.XXXXXX")
-      {
-        echo "id,name,project,service"
-        docker ps -a --no-trunc --format '{{.ID}},{{.Names}},{{.Label "com.docker.compose.project"}},{{.Label "com.docker.compose.service"}}'
-      } > "$tmp"
+      echo "id,name,project,service" > "$tmp"
+      if ! docker ps -a --no-trunc --format '{{.ID}},{{.Names}},{{.Label "com.docker.compose.project"}},{{.Label "com.docker.compose.service"}}' >> "$tmp"; then
+        # Docker not up yet: keep the table there is (or an empty one, so
+        # Vector starts); the timer fills it in.
+        if [ -e ${containersCsv} ]; then rm -f "$tmp"; exit 0; fi
+      fi
       chmod 0644 "$tmp"
       if cmp -s "$tmp" ${containersCsv}; then
         rm -f "$tmp"
@@ -190,13 +192,17 @@ in {
         };
         # Docker's json-file logs, read as files: Vector keeps its position
         # in each (data_dir), so output written while Vector is down ships
-        # after it. The first start begins at their ends. Containers on the
-        # journald driver (messages) have no such files; they come from the
-        # journal.
+        # after it, and a file it has not seen (a new container, a rotation
+        # while it was down) is read from its start. Files untouched for an
+        # hour are left alone, so the first start ships each container's
+        # current file (at most 20 MB), not its whole rotated history.
+        # Containers on the journald driver (messages) have no such files;
+        # they come from the journal.
         docker = {
           type = "file";
           include = ["/var/lib/docker/containers/*/*-json.log*"];
-          read_from = "end";
+          read_from = "beginning";
+          ignore_older_secs = 3600;
           max_line_bytes = 2000000;
         };
         convex = {
@@ -315,6 +321,8 @@ in {
 
   systemd.services =
     {
+      vector.after = ["docker.service"];
+      vector.wants = ["docker.service"];
       vector.serviceConfig = {
         # The journal, and Docker's log files (root's): read-only access to
         # every file, nothing else of root's.
