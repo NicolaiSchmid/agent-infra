@@ -5,8 +5,9 @@
 # security logs are the journal: SSH logins, sudo, systemd units, the hosted
 # runner, and every Docker container, whose log driver is journald.
 #
-# journald deletes whole journal files only, so each file covers at most one
-# day: an entry is gone 365 to 366 days after it was written. Daily files plus
+# journald deletes whole journal files only, judged by each file's first entry,
+# and each file covers at most one day: an entry is gone 364 to 365 days after
+# it was written, never later. Daily files plus
 # size-triggered rotations exceed journald's default of 100 files, so the file
 # count allows 1000. journald's size cap stays as a disk guard; it can delete
 # earlier, never later.

@@ -201,12 +201,18 @@ def drill(root, cli, leftovers):
         print(f'isolated backend: {state or "not created"}', file=sys.stderr)
         raise
     finally:
-        # Only resources created by this invocation; never global prune.
+        # Only resources created by this invocation; never global prune. A
+        # SIGTERM waits until cleanup and its checks are done.
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        helper = name + '-cleanup'
+        pending = {f'container {c}': (['rm', '-f', '-v', c], ['ps', '-a', '-q', '--filter', f'name=^/{c}$'])
+                   for c in (name, helper)}
+        pending[f'network {network}'] = (['network', 'rm', network], ['network', 'ls', '-q', '--filter', f'name=^{network}$'])
+        leftovers.extend(pending)
         # The backend wrote the restored database as its own user; a named helper
         # with the same image removes it, so the directory can be deleted
         # without root. Whether files are left is checked once the whole
         # directory is removed.
-        helper = name + '-cleanup'
         try:
             subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True)
             subprocess.run(['docker', 'run', '--rm', '--name', helper, '--network', 'none',
@@ -217,10 +223,6 @@ def drill(root, cli, leftovers):
             pass
         # Every Docker resource counts as left over until a listing confirms it
         # is gone, even if a Docker command raises on the way.
-        pending = {f'container {c}': (['rm', '-f', '-v', c], ['ps', '-a', '-q', '--filter', f'name=^/{c}$'])
-                   for c in (name, helper)}
-        pending[f'network {network}'] = (['network', 'rm', network], ['network', 'ls', '-q', '--filter', f'name=^{network}$'])
-        leftovers.extend(pending)
         for label, (remove, listing) in pending.items():
             try:
                 subprocess.run(['docker', *remove], capture_output=True)
