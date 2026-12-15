@@ -62,8 +62,10 @@
         kept=0
         for old in $(printf '%s\n' "$weeks" | sort -r); do
           prefix="${remote}/victoriametrics/weekly/''${old%/}"
-          if rclone lsf "$prefix/backup_complete.ignore" >/dev/null 2>&1 &&
-            [ -n "$(rclone lsf "$prefix/backup_complete.ignore")" ]; then
+          # An assignment: a failed listing stops the run (errexit) before
+          # anything is purged.
+          listing=$(rclone lsf "$prefix/")
+          if printf '%s\n' "$listing" | grep -qx backup_complete.ignore; then
             kept=$((kept + 1))
             [ "$kept" -le 8 ] && continue
           fi
