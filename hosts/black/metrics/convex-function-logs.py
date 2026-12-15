@@ -73,6 +73,20 @@ def save_state(path: str, cursor: float, last: str = "") -> None:
     os.replace(tmp, path)
 
 
+def count_file(path: str) -> int:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return int(f.read().strip() or 0)
+    except (FileNotFoundError, ValueError):
+        return 0
+
+
+def write_count(path: str, count: int) -> None:
+    if count_file(path) != count:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(str(count))
+
+
 def identity(entry: dict) -> str:
     """One entry, as stable as Convex makes it: kind, execution and time."""
     return f"{entry.get('kind')}|{entry.get('executionId')}|{entry.get('timestamp')!r}".replace(" ", "_")
@@ -196,37 +210,32 @@ def main() -> None:
         # First start: the head, in the backend's milliseconds.
         saved = (time.time() * 1000, "")
         save_state(state, saved[0])
-    attempts = os.path.join(os.environ["STATE_DIRECTORY"], "attempts")
+    # Kills by the memory limit, counted by systemd's ExecStopPost
+    # (history-shipping.nix): after three in a row the backlog at this
+    # cursor is skipped; a poll that completes clears the count.
+    ooms = os.path.join(os.environ["STATE_DIRECTORY"], "oom-kills")
     backoff = 1
     while True:
         # The checkpoint on disk is the truth: after any failure the next
         # poll starts from what was saved last.
         cursor, last = load_state(state) or saved
         try:
-            # A poll that keeps dying (the memory limit kills the process,
-            # so no exception is seen) is counted across restarts; the third
-            # death at the same cursor skips to the head.
-            tried = load_state(attempts)
-            count = int(tried[1] or 0) + 1 if tried and tried[0] == cursor else 1
-            if count > 3:
+            if count_file(ooms) >= 3:
                 raise BacklogTooLarge
-            save_state(attempts, cursor, str(count))
             step(backend, key, vector, deployment, state, cursor, last)
-            save_state(attempts, cursor, "0")
+            write_count(ooms, 0)
             backoff = 1
         except BacklogTooLarge:
             head = time.time() * 1000
             print(
-                f"{deployment}: backlog since cursor {cursor!r} exceeds {MAX_RESPONSE_BYTES} bytes or this service's memory; "
+                f"{deployment}: backlog since cursor {cursor!r} exceeds {MAX_RESPONSE_BYTES} bytes or killed this poller three times; "
                 f"skipping to the head, these function logs are not shipped",
                 file=sys.stderr,
                 flush=True,
             )
             save_state(state, head)
-            save_state(attempts, head, "0")
+            write_count(ooms, 0)
         except urllib.error.HTTPError as error:
-            # Handled, so not one of the deaths the attempt counter is for.
-            save_state(attempts, cursor, "0")
             if error.code in (401, 403):
                 # A rotated admin key: exit, and systemd restarts the poller
                 # with the current credential.
@@ -236,7 +245,6 @@ def main() -> None:
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_MAX_S)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
-            save_state(attempts, cursor, "0")
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_MAX_S)

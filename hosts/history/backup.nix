@@ -102,19 +102,19 @@
       }
       # On failure, release the snapshot still held; the run fails anyway.
       trap '[ -z "$snapshot" ] || release || true' EXIT
-      # Every partition, every night: late logs (Vector's buffer after an
-      # outage) land in old partitions, and rclone compares size and
-      # modification time, so an unchanged partition costs one listing.
-      # Newest first, and only partitions changed since the last good run
-      # (late logs from Vector's buffer change old ones): the work stays
-      # proportional to what changed, and today's logs never wait behind
-      # years of unchanged ones.
-      stamp_file=/var/lib/history-backup/victorialogs-last
-      started=$(mktemp /var/lib/history-backup/.started.XXXXXX)
+      # Newest first, and only partitions changed since their last complete
+      # upload (late logs from Vector's buffer change old ones): the work
+      # stays proportional to what changed, and today's logs never wait
+      # behind years of unchanged ones.
+      # Progress per partition, on the data disk, so a run cut short or a
+      # replaced VM continues where the last run stopped: days/<day> carries
+      # the time of the snapshot its last complete upload came from.
+      progress=/var/lib/private/.history-backup
+      mkdir -p "$progress/days"
       synced=0
       # Generations other than the current one, for days whose switch was
       # not followed by a cleanup.
-      pending=/var/lib/history-backup/victorialogs-prune
+      pending="$progress/victorialogs-prune"
       touch "$pending"
       prune() {
         # Never without the generation to keep.
@@ -147,9 +147,9 @@
       # uploaded again even if it did not change.
       for day in $days; do
         dir="$partitions/$day"
-        if [ -e "$stamp_file" ] && grep -qx "$day" <<<"$complete"; then
+        if [ -e "$progress/days/$day" ] && grep -qx "$day" <<<"$complete"; then
           # Merges remove parts while find walks; that is not an error.
-          changed=$(find "$dir" -ignore_readdir_race -newer "$stamp_file" -print -quit)
+          changed=$(find "$dir" -ignore_readdir_race -newer "$progress/days/$day" -print -quit)
           if [ -z "$changed" ]; then
             synced=$((synced + 1))
             continue
@@ -165,6 +165,7 @@
           old_gen=$(rclone cat "${remote}/victorialogs/complete/$day")
         fi
         gen=$(date -u +%Y%m%dT%H%M%SZ)
+        taken=$(date +%s)
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
         if [ -n "$old_gen" ]; then
           rclone copy --copy-dest "${remote}/victorialogs/partitions/$day/$old_gen" "$snapshot" "${remote}/victorialogs/partitions/$day/$gen"
@@ -175,15 +176,14 @@
         # short in between is cleaned up by the next one.
         echo "$day" >> "$pending"
         printf '%s' "$gen" | rclone rcat "${remote}/victorialogs/complete/$day"
+        # Changes after the snapshot are newer than this and go next time.
+        touch -d "@$taken" "$progress/days/$day"
         prune "$day" "$gen"
         release
         synced=$((synced + 1))
       done
       # An empty store is not a backup: the freshness check must see it.
       [ "$synced" -gt 0 ] || { echo "no log partitions to back up" >&2; exit 1; }
-      # Changes during this run are newer than its start, so the next run
-      # picks them up.
-      mv "$started" "$stamp_file"
       ${stamp "victorialogs"}
     '';
   };
@@ -198,7 +198,6 @@
     wants = ["network-online.target"];
     serviceConfig = {
       Type = "oneshot";
-      StateDirectory = "history-backup";
       ExecStart = "${script}/bin/${script.name}";
       Nice = 10;
       IOSchedulingClass = "idle";

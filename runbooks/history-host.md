@@ -224,7 +224,8 @@ export RCLONE_AZUREBLOB_ACCOUNT=modushistorybackup RCLONE_AZUREBLOB_ENV_AUTH=tru
 # complete/<day> names the generation of that day to restore.
 days=$(rclone lsf :azureblob:history-backups/victorialogs/complete/)
 [ -n "$days" ] || { echo "no partitions in the backup"; exit 1; }
-systemctl stop victorialogs || true
+systemctl stop victorialogs        # must succeed (stopping a stopped unit does)
+! systemctl is-active --quiet victorialogs
 for day in $days; do   # or only the days to repair
   gen=$(rclone cat ":azureblob:history-backups/victorialogs/complete/$day")
   rclone sync ":azureblob:history-backups/victorialogs/partitions/$day/$gen" "/var/lib/private/victorialogs/partitions/$day"

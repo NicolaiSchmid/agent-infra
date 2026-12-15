@@ -160,6 +160,13 @@
     flakeIgnore = ["E501"];
   } (builtins.readFile ./metrics/convex-function-logs.py);
 
+  countOom = pkgs.writeShellScript "convex-function-logs-oom" ''
+    [ "''${SERVICE_RESULT:-}" = oom-kill ] || exit 0
+    f="$STATE_DIRECTORY/oom-kills"
+    n=$(${pkgs.coreutils}/bin/cat "$f" 2>/dev/null || echo 0)
+    echo $((n + 1)) > "$f"
+  '';
+
   pollerService = name: {
     "convex-function-logs-${name}" = {
       description = "Ship ${name}'s Convex function logs to the history host";
@@ -168,6 +175,9 @@
       serviceConfig = {
         ExecStart = "${poller}/bin/convex-function-logs ${name} http://127.0.0.1:${toString deployments.${name}.cloudPort} http://127.0.0.1:${toString ports.vectorIngest}/";
         LoadCredential = "admin-key:${stateDir}/secrets/convex-${name}-admin-key";
+        # Only a kill by the memory limit counts towards skipping a backlog
+        # (metrics/convex-function-logs.py); restarts and errors do not.
+        ExecStopPost = "${countOom}";
         DynamicUser = true;
         StateDirectory = "convex-function-logs-${name}";
         Restart = "always";
