@@ -50,6 +50,7 @@ receivers:
       cpu:
         metrics:
           system.cpu.time: {enabled: true}
+          system.cpu.logical.count: {enabled: true}
       load: {}
       memory: {}
       disk:
@@ -69,6 +70,13 @@ processors:
     metrics:
       metric:
         - IsMatch(name, "^scrape_(samples_scraped|samples_post_metric_relabeling|series_added)$")
+  # The host's allowlist of metric names: whatever else the scrapers emit,
+  # now or after an upgrade, stays on black.
+  filter/host:
+    error_mode: ignore
+    metrics:
+      metric:
+        - not IsMatch(name, "^system\\.(cpu\\.(time|logical\\.count|load_average\\.(1m|5m|15m))|memory\\.usage|disk\\.(io|io_time|operations|operation_time|pending_operations|merged)|filesystem\\.(usage|inodes\\.usage))$")
   memory_limiter:
     check_interval: 1s
     limit_mib: 96
@@ -114,5 +122,5 @@ service:
       exporters: [prometheus]
     metrics/host:
       receivers: [host_metrics]
-      processors: [memory_limiter, transform/host, batch]
+      processors: [memory_limiter, filter/host, transform/host, batch]
       exporters: [prometheus]
