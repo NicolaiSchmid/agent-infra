@@ -180,14 +180,20 @@ VictoriaLogs, all partitions on a new host, or the days to repair on an
 existing one:
 
 ```sh
+set -eu
 export RCLONE_AZUREBLOB_ACCOUNT=modushistorybackup RCLONE_AZUREBLOB_ENV_AUTH=true RCLONE_CONFIG=/dev/null
+days=$(rclone lsf --dirs-only :azureblob:history-backups/victorialogs/partitions/ | tr -d /)
+[ -n "$days" ] || { echo "no partitions in the backup"; exit 1; }
 systemctl stop victorialogs
-for day in $(rclone lsf --dirs-only :azureblob:history-backups/victorialogs/partitions/ | tr -d /); do
+for day in $days; do   # or only the days to repair
   rclone sync ":azureblob:history-backups/victorialogs/partitions/$day" "/var/lib/private/victorialogs/partitions/$day"
 done
 chown -R root:root /var/lib/private/victorialogs
 systemctl start victorialogs
 ```
+
+With `set -eu`, a failed listing or transfer stops before VictoriaLogs
+starts again; fix the cause and run it again (rclone skips what is there).
 
 ## Grow the data disk
 

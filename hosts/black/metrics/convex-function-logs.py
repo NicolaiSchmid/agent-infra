@@ -6,8 +6,9 @@ Vector's local HTTP source, which ships it to the history host's
 VictoriaLogs. The cursor moves on only after Vector accepted the batch, and
 is kept in the state directory, so a restart resumes where it stopped. The
 very first start begins at the current head, like `npx convex logs`, not
-with the backend's whole in-memory ring, which would not fit this service's
-memory limit. Convex keeps these entries in memory only (MAX_UDF_EXECUTION
+with the backend's whole in-memory ring, and a backlog larger than
+MAX_RESPONSE_BYTES is skipped with a message in the journal: either would
+not fit this service's memory limit. Convex keeps these entries in memory only (MAX_UDF_EXECUTION
 per backend), so an outage longer than that ring loses the oldest.
 
 The admin key comes from systemd's credential directory (LoadCredential) and
@@ -32,6 +33,14 @@ BACKOFF_MAX_S = 60
 # Entries per request to Vector, so a catch-up after an outage never holds
 # a second copy of the whole backlog.
 SHIP_BATCH = 200
+# A response larger than this (a backlog after a long outage) is not decoded:
+# the poller skips to the head and says so, instead of running out of its
+# memory limit (metrics.nix) and restarting at the same cursor forever.
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+
+class BacklogTooLarge(Exception):
+    pass
 
 
 def read_key() -> str:
@@ -61,7 +70,11 @@ def poll(backend: str, key: str, cursor: float) -> tuple[list, float]:
         headers={"Authorization": f"Convex {key}", "Convex-Client": CLIENT},
     )
     with urllib.request.urlopen(req, timeout=POLL_TIMEOUT_S) as res:
-        body = json.load(res)
+        raw = res.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise BacklogTooLarge
+    body = json.loads(raw)
+    del raw
     return body["entries"], float(body["newCursor"])
 
 
@@ -103,6 +116,16 @@ def main() -> None:
                 save_cursor(state, new_cursor)
                 cursor = new_cursor
             backoff = 1
+        except BacklogTooLarge:
+            head = time.time() * 1000
+            print(
+                f"{deployment}: backlog since cursor {cursor!r} exceeds {MAX_RESPONSE_BYTES} bytes; "
+                f"skipping to the head, these function logs are not shipped",
+                file=sys.stderr,
+                flush=True,
+            )
+            save_cursor(state, head)
+            cursor = head
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
             # The reason only: an HTTPError's URL holds no secret, but its
             # headers are never printed.

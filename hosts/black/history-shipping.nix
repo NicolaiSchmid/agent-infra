@@ -122,7 +122,7 @@
         Restart = "always";
         RestartSec = 10;
         Slice = "metrics.slice";
-        MemoryMax = "96M";
+        MemoryMax = "128M";
         CPUQuota = "10%";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
