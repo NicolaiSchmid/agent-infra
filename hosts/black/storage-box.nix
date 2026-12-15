@@ -53,9 +53,21 @@
       exec flock -w 7200 /var/lib/product-backup/lock python3 ${../../scripts/storage-box/backup.py} executor-db "$@" ${recipient} --state /var/lib/product-backup --secrets /var/lib/client-data/secrets
     '';
   };
-  # Receipts the hourly health check expects: every Convex deployment and
-  # every executor database instance.
+  # `product-backup-data-db <instance> <directory of <ns>.sql.gz>`, run by
+  # data-db-<instance>-backup (data-db.nix) after its Garage upload: one
+  # archive of every namespace's dump, series data-db-<instance>.
+  dataDbRunner = pkgs.writeShellApplication {
+    name = "product-backup-data-db";
+    runtimeInputs = [pkgs.borgbackup pkgs.age pkgs.openssh pkgs.python3 pkgs.util-linux];
+    text = ''
+      ${borgEnvironment}
+      exec flock -w 7200 /var/lib/product-backup/lock python3 ${../../scripts/storage-box/backup.py} data-db "$@" ${recipient} --state /var/lib/product-backup --secrets /var/lib/client-data/secrets
+    '';
+  };
+  # Receipts the hourly health check expects: every Convex deployment, every
+  # executor database instance and every data database instance.
   executorDbNames = map (n: "executor-db-${n}") (builtins.attrNames (import ./executor-db/instances.nix).instances);
+  dataDbNames = map (n: "data-db-${n}") (builtins.attrNames (import ./data-db/instances.nix).instances);
 in {
   options.services.productBackup = {
     enable = lib.mkEnableOption "encrypted Storage Box product backups (requires provisioned repository)";
@@ -99,7 +111,8 @@ in {
     sops.useSystemdActivation = true;
     system.build.productBackupRunner = runner;
     system.build.productBackupExecutorDbRunner = executorDbRunner;
-    environment.systemPackages = [runner executorDbRunner];
+    system.build.productBackupDataDbRunner = dataDbRunner;
+    environment.systemPackages = [runner executorDbRunner dataDbRunner];
     systemd.tmpfiles.rules = ["d /var/lib/product-backup 0700 root root -"];
     # Reports both checks to June's prod deployment on every run, firing or
     # resolved (scripts/june-alert.py); June dedupes, writes the text and
@@ -117,7 +130,7 @@ in {
         # Bit 1: missing or stale backup. Bit 2: the latest archive lacks
         # referenced hosted-workflow bundles; the backup itself succeeded.
         status=0
-        python3 ${../../scripts/storage-box/health.py} /var/lib/product-backup ${lib.concatStringsSep " " (names ++ executorDbNames)} || status=$?
+        python3 ${../../scripts/storage-box/health.py} /var/lib/product-backup ${lib.concatStringsSep " " (names ++ executorDbNames ++ dataDbNames)} || status=$?
         delivery=0
         report() {
           python3 ${../../scripts/june-alert.py} june-prod "$1" "" "$2" || delivery=1

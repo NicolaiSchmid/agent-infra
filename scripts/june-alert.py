@@ -20,6 +20,7 @@ DEPLOYMENT = re.compile(r'[a-z0-9-]{1,32}')
 UNIT = {
     'runner-unit': re.compile(r'hosted-runner-[a-z0-9-]{1,32}\.service'),
     'executor-db': re.compile(r'executor-db-[a-z0-9-]{1,32}-(health|backup)\.service'),
+    'data-db': re.compile(r'data-db-[a-z0-9-]{1,32}-(health|backup)\.service'),
 }
 NO_SUBJECT = {'product-backup', 'product-backup-bundles'}
 STATES = {'firing', 'resolved'}

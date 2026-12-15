@@ -1,5 +1,5 @@
-"""Archive completed exports and executor database dumps; no raw live database
-or object-store reads."""
+"""Archive completed exports and executor and data database dumps; no raw live
+database or object-store reads."""
 import argparse
 import gzip
 import hashlib
@@ -351,8 +351,62 @@ def executor_db(argv):
         archive_payload(work, ['dump.sql.gz', 'recovery.tar', 'manifest.json'], series,
                         metrics, a.state, a.age_recipient_file)
 
+NAMESPACE_DUMP = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]*\.sql\.gz')
+
+
+def data_db(argv):
+    """One run of a data database server off-host, as series data-db-NAME:
+    every namespace's dump (`dumps/<ns>.sql.gz`, hosts/black/data-db.nix),
+    the instance's JWT and admin keys (so the signing and admin keys in its
+    Convex deployment's backed-up environment keep working after a host
+    restore) and the manifest. The receipt names each namespace with the
+    size and SHA256 of its dump, never table names or content. A server
+    without namespaces still archives the keys and writes a receipt."""
+    p = argparse.ArgumentParser(prog='backup.py data-db')
+    p.add_argument('instance')
+    p.add_argument('dumps', type=Path)
+    for name in ('state', 'secrets'):
+        p.add_argument('--' + name, required=True, type=Path)
+    p.add_argument('--age-recipient-file', type=Path)
+    a = p.parse_args(argv)
+    os.umask(0o077)
+    repository = json.loads(subprocess.check_output(['borg', 'info', '--json']))
+    if repository['encryption']['mode'] != 'repokey-blake2':
+        raise ValueError('repository must use repokey-blake2 encryption')
+    series = 'data-db-' + a.instance
+    keys = [a.secrets / f'{series}-{kind}.key' for kind in ('jwt', 'admin')]
+    if not all(key.is_file() and key.stat().st_size for key in keys):
+        raise ValueError('missing recovery secret')
+    namespaces = {}
+    for dump in sorted(a.dumps.iterdir()):
+        if not NAMESPACE_DUMP.fullmatch(dump.name):
+            raise ValueError('unexpected file in the dump directory')
+        metrics = inspect_dump(dump)
+        with dump.open('rb') as source:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        namespaces[dump.name.removesuffix('.sql.gz')] = {
+            'dump_bytes': metrics['dump_bytes'], 'sql_bytes': metrics['sql_bytes'], 'sha256': digest}
+    with tempfile.TemporaryDirectory(dir=a.dumps.parent) as directory:
+        work = Path(directory)
+        (work / 'dumps').mkdir()
+        for name in namespaces:
+            os.link(a.dumps / (name + '.sql.gz'), work / 'dumps' / (name + '.sql.gz'))
+        with tarfile.open(work / 'recovery.tar', 'w') as tar:
+            for key in keys:
+                tar.add(key, arcname='secrets/' + key.name)
+        metrics = {'instance': a.instance, 'namespaces': namespaces,
+                   'dump_bytes': sum(n['dump_bytes'] for n in namespaces.values()),
+                   'infrastructure_source_revision': os.environ.get('PRODUCT_BACKUP_SOURCE_REVISION', 'unknown'),
+                   'scope': 'Data database SQL dumps, one per namespace, and the JWT and admin keys'}
+        (work / 'manifest.json').write_text(json.dumps(metrics))
+        archive_payload(work, ['dumps', 'recovery.tar', 'manifest.json'], series,
+                        metrics, a.state, a.age_recipient_file)
+
+
 if __name__ == '__main__':
     if sys.argv[1:2] == ['executor-db']:
         executor_db(sys.argv[2:])
+    elif sys.argv[1:2] == ['data-db']:
+        data_db(sys.argv[2:])
     else:
         main()

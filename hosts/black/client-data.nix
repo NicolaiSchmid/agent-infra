@@ -30,6 +30,7 @@ in {
     (import ./garage.nix {inherit stateDir;})
     (import ./routes.nix {inherit stateDir traefikDynamicDir;})
     (import ./executor-db.nix {inherit stateDir;})
+    (import ./data-db.nix {inherit stateDir;})
   ];
 
   virtualisation.docker = {

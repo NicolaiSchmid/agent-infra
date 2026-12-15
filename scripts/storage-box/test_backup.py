@@ -389,6 +389,85 @@ class ExecutorDbTest(unittest.TestCase):
                     self.assertEqual(recovery.getnames(), ['secrets/executor-db-demo-jwt.key'])
 
 
+class DataDbTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'), 'age integration tools required')
+    def test_every_namespace_and_both_keys_sealed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            subprocess.run(['age-keygen', '-o', str(root / 'identity')], check=True, stderr=subprocess.DEVNULL)
+            (root / 'recipient').write_bytes(subprocess.check_output(['age-keygen', '-y', str(root / 'identity')]))
+            secrets = root / 'secrets'
+            secrets.mkdir()
+            dumps = root / 'dumps'
+            dumps.mkdir()
+            write_dump(dumps / 'db-a.sql.gz', DUMP)
+            write_dump(dumps / 'db-b.sql.gz', b'PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCOMMIT;\n')
+            args = ['demo', str(dumps), '--state', d, '--secrets', str(secrets),
+                    '--age-recipient-file', str(root / 'recipient')]
+            info = patch.object(subprocess, 'check_output', return_value=b'{"encryption":{"mode":"repokey-blake2"}}')
+            (secrets / 'data-db-demo-jwt.key').write_text('private key fixture')
+            with info, self.assertRaises(ValueError):
+                backup.data_db(args)  # no admin key to carry
+            (secrets / 'data-db-demo-admin.key').write_text('admin key fixture')
+            (secrets / 'data-db-demo-backup.env').write_text('unrelated')
+            def record_borg(command, **kwargs):
+                self.assertEqual(command[-1], 'payload.tar.age')
+                self.assertTrue(command[-2].startswith('::data-db-demo-'))
+                shutil.copyfile(Path(kwargs['cwd']) / 'payload.tar.age', root / 'saved.age')
+                return subprocess.CompletedProcess(command, 0, stdout=b'{}')
+            with info, patch.object(subprocess, 'run', side_effect=record_borg):
+                backup.data_db(args)
+            receipt = json.loads((root / 'data-db-demo.json').read_text())
+            self.assertEqual(set(receipt['namespaces']), {'db-a', 'db-b'})
+            self.assertEqual(receipt['namespaces']['db-a']['sha256'],
+                             hashlib.sha256((dumps / 'db-a.sql.gz').read_bytes()).hexdigest())
+            self.assertNotIn('inserts', json.dumps(receipt))
+            plaintext = subprocess.check_output(['age', '-d', '-i', str(root / 'identity'), str(root / 'saved.age')])
+            with tarfile.open(fileobj=io.BytesIO(plaintext)) as tar:
+                self.assertEqual(set(tar.getnames()), {'dumps', 'dumps/db-a.sql.gz', 'dumps/db-b.sql.gz',
+                                                       'recovery.tar', 'manifest.json'})
+                with tarfile.open(fileobj=tar.extractfile('recovery.tar')) as recovery:
+                    self.assertEqual(recovery.getnames(), ['secrets/data-db-demo-jwt.key',
+                                                           'secrets/data-db-demo-admin.key'])
+
+    def test_rejects_a_bad_dump_or_stray_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            secrets = root / 'secrets'
+            secrets.mkdir()
+            for kind in ('jwt', 'admin'):
+                (secrets / f'data-db-demo-{kind}.key').write_text('fixture')
+            dumps = root / 'dumps'
+            dumps.mkdir()
+            args = ['demo', str(dumps), '--state', d, '--secrets', str(secrets)]
+            info = patch.object(subprocess, 'check_output', return_value=b'{"encryption":{"mode":"repokey-blake2"}}')
+            write_dump(dumps / 'db-a.sql.gz', DUMP.replace(b'COMMIT;\n', b''))
+            with info, self.assertRaises(ValueError):
+                backup.data_db(args)
+            (dumps / 'db-a.sql.gz').unlink()
+            (dumps / 'notes.txt').write_text('x')
+            with info, self.assertRaises(ValueError):
+                backup.data_db(args)
+            self.assertFalse((root / 'data-db-demo.json').exists())
+
+    def test_no_namespaces_still_archives_the_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            secrets = root / 'secrets'
+            secrets.mkdir()
+            for kind in ('jwt', 'admin'):
+                (secrets / f'data-db-demo-{kind}.key').write_text('fixture')
+            dumps = root / 'dumps'
+            dumps.mkdir()
+            info = patch.object(subprocess, 'check_output', return_value=b'{"encryption":{"mode":"repokey-blake2"}}')
+            def record_borg(command, **kwargs):
+                self.assertEqual(command[-3:], ['dumps', 'recovery.tar', 'manifest.json'])
+                return subprocess.CompletedProcess(command, 0, stdout=b'{}')
+            with info, patch.object(subprocess, 'run', side_effect=record_borg):
+                backup.data_db(['demo', str(dumps), '--state', d, '--secrets', str(secrets)])
+            self.assertEqual(json.loads((root / 'data-db-demo.json').read_text())['namespaces'], {})
+
+
 class HealthTest(unittest.TestCase):
     def test_missing_fresh_stale_and_future_receipts(self):
         with tempfile.TemporaryDirectory() as d:
