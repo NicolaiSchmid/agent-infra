@@ -88,11 +88,18 @@
       stamp_file=/var/lib/history-backup/victorialogs-last
       started=$(mktemp /var/lib/history-backup/.started.XXXXXX)
       synced=0
-      for dir in $(find "$partitions" -mindepth 1 -maxdepth 1 -type d | sort -r); do
-        day=$(basename "$dir")
-        if [ -e "$stamp_file" ] && [ -z "$(find "$dir" -newer "$stamp_file" -print -quit)" ]; then
-          synced=$((synced + 1))
-          continue
+      # Assignments, so a failing find fails the run (errexit) before the
+      # watermark moves.
+      days=$(find "$partitions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
+      days=$(printf '%s\n' "$days" | sort -r)
+      for day in $days; do
+        dir="$partitions/$day"
+        if [ -e "$stamp_file" ]; then
+          changed=$(find "$dir" -newer "$stamp_file" -print -quit)
+          if [ -z "$changed" ]; then
+            synced=$((synced + 1))
+            continue
+          fi
         fi
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
         # Two steps, so an interrupted run never leaves a backup whose
@@ -101,6 +108,9 @@
         # and only then deletions of parts the partition no longer has.
         rclone copy --exclude '**/parts.json' "$snapshot" "${remote}/victorialogs/partitions/$day"
         rclone sync --delete-after "$snapshot" "${remote}/victorialogs/partitions/$day"
+        # Restores take only partitions with this marker: a first upload cut
+        # short has none.
+        rclone touch "${remote}/victorialogs/complete/$day"
         release
         synced=$((synced + 1))
       done
