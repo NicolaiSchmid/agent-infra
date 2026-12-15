@@ -273,33 +273,22 @@ in {
             del(.message)
           '';
         };
-        # Docker's json-file driver splits lines longer than 16 KiB into
-        # records without the trailing newline; join them back.
-        docker_joined = {
-          type = "reduce";
-          inputs = ["docker_parsed"];
-          # Per file and output: rotated files are read side by side, so
-          # joining across files could merge unrelated lines. A line split
-          # exactly across a rotation arrives as two events instead.
-          group_by = ["file" "output"];
-          merge_strategies.log = "concat_raw";
-          # 64 fragments of 16 KiB: a line never grows past 1 MiB here, well
-          # under VictoriaLogs' 2 MB (a longer one continues in the next
-          # event).
-          max_events = 64;
-          ends_when = "ends_with(to_string(.log) ?? \"\\n\", \"\\n\")";
-          expire_after_ms = 5000;
-        };
         docker_shaped = {
           type = "remap";
-          inputs = ["docker_joined"];
+          inputs = ["docker_parsed"];
           source = ''
             .host = "black"
             .source = "docker"
             id = string(.cid) ?? ""
             del(.cid)
+            # Docker's json-file driver splits a line longer than 16 KiB into
+            # records without the trailing newline. They are not joined
+            # (rotated files are read side by side, so joining could mix up
+            # lines); each part is marked partial and keeps its timestamp.
+            text = string(.log) ?? ""
+            if !ends_with(text, "\n") { .partial = true }
             # Only Docker's record terminator; the line itself stays as written.
-            .message = replace(string(.log) ?? "", r'\r?\n$', "")
+            .message = replace(text, r'\r?\n$', "")
             .timestamp = parse_timestamp(string(.dtime) ?? "", "%+") ?? now()
             del(.log)
             del(.dtime)

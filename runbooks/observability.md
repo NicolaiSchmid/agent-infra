@@ -79,7 +79,7 @@ so `container_id` names those lines too.
 | `source` | `stream` | Fields worth knowing |
 |---|---|---|
 | `journald` | the syslog identifier or unit (`sshd`, `convex-june-prod.service`, `kernel`) | `_SYSTEMD_UNIT`, `PRIORITY`, `_PID` |
-| `docker` | the container name (`convex-june-prod-backend-1`) | `compose_project`, `compose_service`, `container_id`, `output` (`stdout` or `stderr`) |
+| `docker` | the container name (`convex-june-prod-backend-1`) | `compose_project`, `compose_service`, `container_id`, `output` (`stdout` or `stderr`), `partial` (a line over 16 KiB, split by Docker into consecutive parts) |
 | `convex-function` | the deployment (`june-prod`) | `identifier` (module:function), `udfType`, `kind` (`Completion`, `Progress`), `error`, `logLines`, `executionTime`, `requestId`, `executionId`, `cachedResult`, `caller` |
 
 `host` is always `black`. `_msg` is the log line; for Convex function logs

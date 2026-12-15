@@ -196,33 +196,47 @@ def main() -> None:
         # First start: the head, in the backend's milliseconds.
         saved = (time.time() * 1000, "")
         save_state(state, saved[0])
+    attempts = os.path.join(os.environ["STATE_DIRECTORY"], "attempts")
     backoff = 1
     while True:
         # The checkpoint on disk is the truth: after any failure the next
         # poll starts from what was saved last.
         cursor, last = load_state(state) or saved
         try:
+            # A poll that keeps dying (the memory limit kills the process,
+            # so no exception is seen) is counted across restarts; the third
+            # death at the same cursor skips to the head.
+            tried = load_state(attempts)
+            count = int(tried[1] or 0) + 1 if tried and tried[0] == cursor else 1
+            if count > 3:
+                raise BacklogTooLarge
+            save_state(attempts, cursor, str(count))
             step(backend, key, vector, deployment, state, cursor, last)
+            save_state(attempts, cursor, "0")
             backoff = 1
         except BacklogTooLarge:
             head = time.time() * 1000
             print(
-                f"{deployment}: backlog since cursor {cursor!r} exceeds {MAX_RESPONSE_BYTES} bytes; "
+                f"{deployment}: backlog since cursor {cursor!r} exceeds {MAX_RESPONSE_BYTES} bytes or this service's memory; "
                 f"skipping to the head, these function logs are not shipped",
                 file=sys.stderr,
                 flush=True,
             )
             save_state(state, head)
+            save_state(attempts, head, "0")
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 # A rotated admin key: exit, and systemd restarts the poller
                 # with the current credential.
                 print(f"{deployment}: backend refused the admin key ({error.code}); restarting to reload it", file=sys.stderr, flush=True)
                 sys.exit(1)
+            # The process survived: a failure, not a death; it does not count.
+            save_state(attempts, cursor, "0")
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_MAX_S)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
+            save_state(attempts, cursor, "0")
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_MAX_S)
