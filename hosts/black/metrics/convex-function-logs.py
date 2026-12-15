@@ -4,8 +4,9 @@ Long-polls the backend's /api/stream_function_logs on loopback, the
 endpoint `npx convex logs` reads, and posts every entry as one JSON line to
 Vector's local HTTP source, which ships it to the history host's
 VictoriaLogs. The cursor moves on only after Vector accepted the batch, and
-is kept in the state directory, so a restart resumes where it stopped. A
-batch Vector refuses is retried on its own, never with the ones before it. The
+is kept in the state directory with the number of entries of the current
+poll Vector already accepted, so neither a refused batch nor a restart sends
+an accepted entry again. The
 very first start begins at the current head, like `npx convex logs`, not
 with the backend's whole in-memory ring, and a backlog larger than
 MAX_RESPONSE_BYTES is skipped with a message in the journal: either would
@@ -52,18 +53,20 @@ def read_key() -> str:
         return f.read().strip()
 
 
-def load_cursor(path: str) -> float | None:
+def load_state(path: str) -> tuple[float, int] | None:
+    """The cursor, and how many entries of the poll from it Vector already has."""
     try:
         with open(path, encoding="utf-8") as f:
-            return float(f.read().strip())
+            fields = f.read().split()
     except FileNotFoundError:
         return None
+    return float(fields[0]), int(fields[1]) if len(fields) > 1 else 0
 
 
-def save_cursor(path: str, cursor: float) -> None:
+def save_state(path: str, cursor: float, shipped: int = 0) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(repr(cursor))
+        f.write(f"{cursor!r} {shipped}")
     os.replace(tmp, path)
 
 
@@ -87,11 +90,13 @@ def post(vector: str, data: bytes) -> None:
         res.read()
 
 
-def ship(vector: str, deployment: str, entries: list) -> None:
-    """Every batch until Vector takes it, so an accepted batch is never sent again."""
-    for start in range(0, len(entries), SHIP_BATCH):
+def ship(vector: str, deployment: str, entries: list, state: str, cursor: float, shipped: int) -> None:
+    """Every batch until Vector takes it, recording progress after each, so an
+    accepted batch is never sent again, not even after a restart."""
+    for start in range(shipped, len(entries), SHIP_BATCH):
+        batch = entries[start:start + SHIP_BATCH]
         lines = []
-        for entry in entries[start:start + SHIP_BATCH]:
+        for entry in batch:
             entry["deployment"] = deployment
             # Vector's HTTP source sets its own `timestamp`; the entry's own
             # time travels under this name and becomes the log's time there.
@@ -108,6 +113,7 @@ def ship(vector: str, deployment: str, entries: list) -> None:
                 print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
                 time.sleep(backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX_S)
+        save_state(state, cursor, start + len(batch))
 
 
 def failure(error: Exception) -> str:
@@ -115,14 +121,15 @@ def failure(error: Exception) -> str:
     return str(getattr(error, "code", None) or type(error).__name__)
 
 
-def step(backend: str, key: str, vector: str, deployment: str, state: str, cursor: float) -> float:
-    """One poll and its delivery; returns the cursor now on disk."""
+def step(backend: str, key: str, vector: str, deployment: str, state: str, cursor: float, shipped: int) -> float:
+    """One poll and its delivery; returns the cursor now on disk. A poll from
+    the same cursor returns the same entries in the same order, so after a
+    restart the ones already shipped are skipped by count."""
     entries, new_cursor = poll(backend, key, cursor)
-    if entries:
-        ship(vector, deployment, entries)
+    if len(entries) > shipped:
+        ship(vector, deployment, entries, state, cursor, shipped)
     if new_cursor != cursor:
-        # Moved on only once it is on disk.
-        save_cursor(state, new_cursor)
+        save_state(state, new_cursor)
     return new_cursor
 
 
@@ -130,15 +137,20 @@ def main() -> None:
     deployment, backend, vector = sys.argv[1:4]
     state = os.path.join(os.environ["STATE_DIRECTORY"], "cursor")
     key = read_key()
-    cursor = load_cursor(state)
-    if cursor is None:
+    saved = load_state(state)
+    if saved is None:
         # First start: the head, in the backend's milliseconds.
-        cursor = time.time() * 1000
-        save_cursor(state, cursor)
+        saved = (time.time() * 1000, 0)
+        save_state(state, saved[0])
+    cursor, shipped = saved
     backoff = 1
     while True:
         try:
-            cursor = step(backend, key, vector, deployment, state, cursor)
+            new_cursor = step(backend, key, vector, deployment, state, cursor, shipped)
+            if new_cursor != cursor:
+                cursor, shipped = new_cursor, 0
+            else:
+                shipped = (load_state(state) or (cursor, 0))[1]
             backoff = 1
         except BacklogTooLarge:
             head = time.time() * 1000
@@ -148,8 +160,8 @@ def main() -> None:
                 file=sys.stderr,
                 flush=True,
             )
-            save_cursor(state, head)
-            cursor = head
+            save_state(state, head)
+            cursor, shipped = head, 0
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)

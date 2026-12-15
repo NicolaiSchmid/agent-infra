@@ -41,6 +41,12 @@ start of a long outage is missing; Vector drops the **newest** logs, so its
 end is missing.
 `hosts/black/history-shipping.nix` has the details.
 
+One gap: Vector reads container output from Docker as it happens and keeps
+no position, so output written while Vector itself is down (a switch, a
+restart) is not shipped. Docker still keeps it on black (5 files of 20 MB
+per container): `docker logs --since <time> <container>`. The journal and
+function logs resume from their positions.
+
 ## Label conventions
 
 **Metrics** carry the same names and labels as metrics.modusservice.com
