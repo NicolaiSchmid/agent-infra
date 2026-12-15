@@ -257,6 +257,8 @@ in {
             # Measured on 2026-12-15 against 46,800 series: about 60 MB
             # steady and a 124 MB peak with these, 199 MB without.
             "-promscrape.streamParse"
+            # The history host ends silent series after a minute instead
+            # (hosts/history/stores.nix, -search.maxStalenessInterval).
             "-promscrape.noStaleMarkers"
             "-memory.allowedBytes=64MiB"
             "-loggerLevel=WARN"

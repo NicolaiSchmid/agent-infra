@@ -126,6 +126,15 @@ def ship(vector: str, deployment: str, entries: list, state: str, cursor: float)
             try:
                 post(vector, data)
                 break
+            except urllib.error.HTTPError as error:
+                if 400 <= error.code < 500 and error.code not in (408, 429):
+                    # Vector will never take this batch; skip it, say so, and
+                    # keep the logs after it flowing.
+                    print(f"{deployment}: Vector rejected {len(batch)} entries ({error.code}); they are not shipped", file=sys.stderr, flush=True)
+                    break
+                print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
+                time.sleep(backoff)
+                backoff = min(backoff * 2, BACKOFF_MAX_S)
             except (urllib.error.URLError, OSError) as error:
                 print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
                 time.sleep(backoff)

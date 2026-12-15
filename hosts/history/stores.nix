@@ -20,6 +20,10 @@ in {
       # One sample per series per scrape interval (black ships every 15 s),
       # so a batch vmagent sends twice after a retry is stored once.
       "-dedup.minScrapeInterval=15s"
+      # A series black stops sending (a backend restart, an expired label)
+      # ends after a minute instead of repeating its last value for the
+      # default lookback; vmagent sends no stale markers (history-shipping.nix).
+      "-search.maxStalenessInterval=1m"
       # Year-long range queries from agents: a leap year at 5-minute steps
       # is 105,409 points.
       "-search.maxQueryDuration=5m"
