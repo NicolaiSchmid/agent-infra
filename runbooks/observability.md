@@ -98,8 +98,8 @@ curl -s "$vm/api/v1/series" --data-urlencode 'match[]=http_handle_duration_secon
 ```
 
 `time` and `start`/`end` take Unix seconds or RFC 3339. Queries run up to 5
-minutes and return up to 100,000 points per series, enough for a year at
-5-minute steps.
+minutes and return up to 120,000 points per series, enough for a leap year
+at 5-minute steps.
 
 ## Logs: LogsQL over HTTP
 

@@ -33,9 +33,10 @@ in {
       # One sample per series per scrape interval (black ships every 15 s),
       # so a batch vmagent sends twice after a retry is stored once.
       "-dedup.minScrapeInterval=15s"
-      # Year-long range queries from agents.
+      # Year-long range queries from agents: a leap year at 5-minute steps
+      # is 105,409 points.
       "-search.maxQueryDuration=5m"
-      "-search.maxPointsPerTimeseries=100000"
+      "-search.maxPointsPerTimeseries=120000"
     ];
   };
 

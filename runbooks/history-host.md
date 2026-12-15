@@ -65,7 +65,9 @@ Nicolai's steps, in order. Nothing here has been applied.
    },
    "grants": [
      // Agents read, black writes. Nothing else reaches the stores.
-     { "src": ["atlas", "nicolai-mac", "black"], "dst": ["tag:history"], "ip": ["tcp:8428", "tcp:9428"] }
+     { "src": ["atlas", "nicolai-mac", "black"], "dst": ["tag:history"], "ip": ["tcp:8428", "tcp:9428"] },
+     // Administration (Tailscale SSH needs the network grant too).
+     { "src": ["autogroup:admin"], "dst": ["tag:history"], "ip": ["tcp:22"] }
    ],
    "ssh": [
      { "action": "accept", "src": ["autogroup:admin"], "dst": ["tag:history"], "users": ["root"] }
@@ -156,6 +158,10 @@ On a new or repaired host, with the stores' data directories empty. The
 managed identity of a replacement VM needs the role assignment first
 (apply the stack).
 
+Both stores run as a dynamic user. systemd hands a state directory to that
+user recursively only when the directory's owner is wrong, so every restore
+ends with root owning the store and starts it again.
+
 VictoriaMetrics (from `latest`, or a weekly copy):
 
 ```sh
@@ -164,10 +170,12 @@ systemctl stop victoriametrics
 export AZURE_STORAGE_ACCOUNT_NAME=modushistorybackup AZURE_USE_DEFAULT_CREDENTIAL=true
 vmrestore -src=azblob://history-backups/victoriametrics/latest \
   -storageDataPath=/var/lib/private/victoriametrics
+chown -R root:root /var/lib/private/victoriametrics
 systemctl start victoriametrics
 ```
 
-VictoriaLogs, one day partition at a time (all of them on a new host):
+VictoriaLogs, all partitions on a new host, or the days to repair on an
+existing one:
 
 ```sh
 export RCLONE_AZUREBLOB_ACCOUNT=modushistorybackup RCLONE_AZUREBLOB_ENV_AUTH=true RCLONE_CONFIG=/dev/null
@@ -175,12 +183,9 @@ systemctl stop victorialogs
 for day in $(rclone lsf --dirs-only :azureblob:history-backups/victorialogs/partitions/ | tr -d /); do
   rclone sync ":azureblob:history-backups/victorialogs/partitions/$day" "/var/lib/private/victorialogs/partitions/$day"
 done
+chown -R root:root /var/lib/private/victorialogs
 systemctl start victorialogs
 ```
-
-For a single day on a running host, detach it first
-(`curl -X POST 'http://127.0.0.1:9428/internal/partition/detach?name=<YYYYMMDD>'`),
-sync it, then attach it (`/internal/partition/attach?name=<YYYYMMDD>`).
 
 ## Grow the data disk
 
