@@ -193,16 +193,14 @@ in {
         # Docker's json-file logs, read as files: Vector keeps its position
         # in each (data_dir), so output written while Vector is down ships
         # after it, and a file it has not seen (a new container, a rotation
-        # while it was down) is read from its start. Files untouched for an
-        # hour are left alone, so the first start ships each container's
-        # current file (at most 20 MB), not its whole rotated history.
-        # Containers on the journald driver (messages) have no such files;
-        # they come from the journal.
+        # while it was down) is read from its start. The first start
+        # therefore ships everything Docker still keeps (at most 5 files of
+        # 20 MB per container). Containers on the journald driver
+        # (messages) have no such files; they come from the journal.
         docker = {
           type = "file";
           include = ["/var/lib/docker/containers/*/*-json.log*"];
           read_from = "beginning";
-          ignore_older_secs = 3600;
           max_line_bytes = 2000000;
         };
         convex = {

@@ -47,7 +47,8 @@ twice. Count `executionId` values (`count_uniq`), not lines.
 
 Container output is read from Docker's log files with a saved position, so
 output written while Vector is down ships once it is back (as long as
-Docker has not rotated it away: 5 files of 20 MB per container). A new
+Docker has not rotated it away: 5 files of 20 MB per container). The first
+start ships everything Docker still keeps. A new
 container's first lines may carry its short id instead of its name for up
 to 30 seconds.
 
