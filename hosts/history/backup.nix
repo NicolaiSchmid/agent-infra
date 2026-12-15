@@ -55,10 +55,20 @@
           -snapshot.createURL=${vmUrl}/snapshot/create \
           -origin=azblob://${ports.backupContainer}/victoriametrics/latest \
           -dst="azblob://${ports.backupContainer}/victoriametrics/weekly/$week"
-        rclone lsf --dirs-only ${remote}/victoriametrics/weekly/ | sort -r | tail -n +9 |
-          while read -r old; do
-            rclone purge "${remote}/victoriametrics/weekly/$old"
-          done
+        # Keep the eight newest complete copies (vmbackup writes
+        # backup_complete.ignore last); an incomplete one from an earlier
+        # interrupted Sunday does not count and is removed.
+        weeks=$(rclone lsf --dirs-only ${remote}/victoriametrics/weekly/)
+        kept=0
+        for old in $(printf '%s\n' "$weeks" | sort -r); do
+          prefix="${remote}/victoriametrics/weekly/''${old%/}"
+          if rclone lsf "$prefix/backup_complete.ignore" >/dev/null 2>&1 &&
+            [ -n "$(rclone lsf "$prefix/backup_complete.ignore")" ]; then
+            kept=$((kept + 1))
+            [ "$kept" -le 8 ] && continue
+          fi
+          rclone purge "$prefix"
+        done
       fi
       ${stamp "victoriametrics"}
     '';
