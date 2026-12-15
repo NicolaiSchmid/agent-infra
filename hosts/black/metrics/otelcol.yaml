@@ -86,8 +86,11 @@ exporters:
     endpoint: 0.0.0.0:8889
     auth:
       authenticator: bearertokenauth
-    # Cumulative series that stop changing are dropped after this long.
-    metric_expiration: 10m
+    # A series not updated for four scrapes is dropped, so a restarted
+    # backend's series that it has not recorded again do not linger with
+    # pre-restart values. Counters and histograms restart from zero with
+    # their backend; the checker treats a decrease as a reset.
+    metric_expiration: 1m
     without_scope_info: true
 
 service:
