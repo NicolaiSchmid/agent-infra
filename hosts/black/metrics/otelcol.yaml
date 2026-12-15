@@ -51,6 +51,11 @@ receivers:
               regex: "(.+)_(bucket|sum|count)"
               target_label: __name__
               replacement: "$${1}_vm$${2}"
+  # The collector's own metrics, outside the Convex pipeline so their types
+  # and labels stay as they are.
+  prometheus/self:
+    config:
+      scrape_configs:
         - job_name: otelcol
           scrape_interval: 15s
           static_configs:
@@ -142,7 +147,10 @@ processors:
   # before is removed from that metric (the metric stays, its series merge).
   # Labels with a fixed set of values gain none after their first day, and
   # the largest, `table`, has fewer than 500 (June's schema); a stray id or
-  # request-controlled label gains new values every day.
+  # request-controlled label gains new values every day. For up to a minute
+  # after a strip (metric_expiration) the export holds both the merged and
+  # the old series of that metric; the checker skips that metric for that
+  # minute (runbooks/black-metrics.md, "Data rule").
   cardinality_guardian:
     enforcement_mode: strip_and_reaggregate
     max_cardinality_delta_per_epoch: 500
@@ -189,6 +197,10 @@ service:
     metrics/convex:
       receivers: [prometheus]
       processors: [memory_limiter, transform/convex, cardinality_guardian, batch]
+      exporters: [prometheus]
+    metrics/self:
+      receivers: [prometheus/self]
+      processors: [memory_limiter, batch]
       exporters: [prometheus]
     metrics/host:
       receivers: [host_metrics, prometheus/hostnet]

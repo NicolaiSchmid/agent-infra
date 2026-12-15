@@ -70,6 +70,10 @@ can only merge gauges, so Convex's counters are exported as gauges holding
 their cumulative value (below). Its own metrics are exported too:
 `otelcol_processor_cardinality_labels_stripped` (count of removals) and
 `otelcol_processor_cardinality_top_offenders` (`metric_name`, `label_key`).
+For up to a minute after a strip the export holds both the merged series
+and the old ones of that metric, until the old ones expire; a consumer
+summing that metric skips it for the minute after `labels_stripped` rises.
+A strip is itself an alarm: someone adds the label to the denylist.
 
 Host labels are bounded by configuration instead: disks `nvme*` and
 `zram*` (not atlas's 64 network block devices), real filesystems (`btrfs`,
@@ -101,7 +105,7 @@ key.
 | Convex counters | `<name>` (most end in `_total`) | Gauges holding the cumulative count |
 | Both | Restart at zero when their backend restarts; a decrease is a reset | |
 | Host, `deployment="black"` | `system_cpu_*` (time and utilization per CPU and state, frequency, counts, load averages), `system_memory_*` and `system_linux_memory_*` (usage, utilization, limit, hugepages, dirty, shared), `system_disk_*` (io, io_time, operations, operation_time, pending, merged, weighted_io_time), `system_filesystem_*`, `system_network_*` (io, packets, errors, dropped, connections, conntrack), `system_paging_*`, `system_processes_*` | Every metric of the scrapers, optional ones included |
-| Collector, `deployment="black"`, `job="otelcol-contrib"` | `otelcol_*`: receiver, processor (refusals, cardinality guard), exporter, process | `instance` is the collector's run id, new at every start |
+| Collector, `deployment="black"` | `otelcol_*`: receiver, processor (refusals, cardinality guard), exporter, process | Their own types and labels; not through the Convex pipeline |
 | Scrape health | `up`, `scrape_duration_seconds`, `scrape_samples_*`, `scrape_series_added`, `target_info` | `up{deployment="june-prod"}` 0 = that backend did not answer; `up{job="hostnet"}` 0 = no network counters |
 
 Why the renaming: Convex exposes VictoriaMetrics histograms (`# TYPE <name>
