@@ -29,12 +29,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate the collector configuration with its pinned image
         run: |
-          image=$(sed -n 's/^ *image: *//p' hosts/black/metrics/compose.yaml)
+          image=$(sed -n 's/^ *image: *\(otel.*\)/\1/p' hosts/black/metrics/compose.yaml)
           mkdir -p "$RUNNER_TEMP/hostfs"
           docker run --rm \
             -v "$PWD/hosts/black/metrics/otelcol.yaml:/etc/otelcol-contrib/config.yaml:ro" \
             -v "$RUNNER_TEMP/hostfs:/hostfs:ro" \
             "$image" validate --config=/etc/otelcol-contrib/config.yaml
+      - name: Check the nginx configuration that makes Convex's metrics readable
+        run: |
+          image=$(sed -n 's/^ *image: *\(nginx.*\)/\1/p' hosts/black/metrics/compose.yaml)
+          docker run --rm \
+            -v "$PWD/hosts/black/metrics/rewrite.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/hosts/black/metrics/vmhistogram.conf:/etc/nginx/vmhistogram.conf:ro" \
+            "$image" nginx -t
 
   nix:
     # Atlas includes large tool bundles; use the organization's Linux runner pool.

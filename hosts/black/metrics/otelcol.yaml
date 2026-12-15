@@ -1,19 +1,20 @@
 # OpenTelemetry Collector on black (metrics.nix, metrics/compose.yaml): the
-# one metrics endpoint the status checker scrapes, https://metrics.modusservice.com/metrics
-# (june repository, .plans/2026-12-15-latency-monitoring.md, step 4).
+# one metrics endpoint the status checker scrapes,
+# https://metrics.modusservice.com/metrics (june repository,
+# .plans/2026-12-15-latency-monitoring.md, step 4).
 #
-# It scrapes the Prometheus endpoint of June's and the gateway's production
-# Convex backends (DISABLE_METRICS_ENDPOINT=false in convex/deployments.nix)
-# over the traefik-public network, reads black's own CPU, load, memory, disk
-# and filesystem figures from the host's /proc and /sys, and serves both as
-# Prometheus text behind a bearer key.
+# Everything there is: every metric of June's and the gateway's production
+# Convex backends (DISABLE_METRICS_ENDPOINT=false in convex/deployments.nix),
+# every metric of the host scrapers below, and the collector's own. The
+# checker keeps the full history for analysis, so nothing is selected here.
 #
 # Technical state only, never client data (june repository,
-# .plans/2026-12-09-status-pages.md, "No client data leaves black"): only the
-# metrics in `keep` below leave black, with only the labels in `labelkeep`.
-# Convex labels these by function type, runtime, status, HTTP route and
-# syscall; none of them carries an id, a function argument, a user or a firm.
-# A metric or label that is not listed is dropped before export.
+# .plans/2026-12-09-status-pages.md, "No client data leaves black"). Two
+# guards, explained label by label in runbooks/black-metrics.md, "Data rule":
+# - a denylist of labels that carry ids or values a caller controls, dropped
+#   at the scrape;
+# - a cardinality guard that removes any other label once it gains more new
+#   values in a day than a label with a fixed set of values ever does.
 
 extensions:
   bearertokenauth:
@@ -28,71 +29,126 @@ receivers:
         - job_name: convex
           scrape_interval: 15s
           scrape_timeout: 10s
+          # Through nginx (rewrite.conf), which makes Convex's vmhistogram
+          # type readable.
           static_configs:
-            - targets: ["convex-june-prod-backend-1:3210"]
-              labels: {deployment: june-prod}
-            - targets: ["convex-modus-gateway-prod-backend-1:3210"]
-              labels: {deployment: modus-gateway-prod}
+            - targets: ["rewrite:8080"]
+              labels: {deployment: june-prod, __metrics_path__: /june-prod/metrics}
+            - targets: ["rewrite:8080"]
+              labels: {deployment: modus-gateway-prod, __metrics_path__: /modus-gateway-prod/metrics}
+          relabel_configs:
+            # Both targets share nginx's address; name each by its backend.
+            - source_labels: [deployment]
+              target_label: instance
           metric_relabel_configs:
+            # A Convex histogram is <name>_bucket{vmrange="a...b"}, <name>_sum
+            # and <name>_count. Read without a type, the three would be folded
+            # into one series by their common prefix and the buckets lost; as
+            # _vmbucket, _vmsum and _vmcount each stays its own series. No
+            # other Convex metric ends in these suffixes (checked against its
+            # registrations, bb31399c).
             - source_labels: [__name__]
-              action: keep
-              # Function latency split into queue, permit wait and run time;
-              # database commits from submission to persistence; HTTP
-              # handling; sync and subscription lag; the scheduler's backlog;
-              # Node actions; timeouts and rejections.
-              regex: "(udf_service_request_seconds|udf_queue_seconds|udf_async_syscall_seconds|udf_fetch_seconds|udf_user_timeout_total|udf_system_timeout_total|udf_execute_full_total|udf_rejected_before_execution_total|application_function_runner_(total|wait|run)_seconds|application_function_runner_wait_timeout_total|function_runner_begin_tx_seconds|database_commit_(seconds|queue_seconds|client_seconds|persisted_seconds|persistence_write_seconds)|database_committer_full_total|database_subscription_invalidation_lag_seconds|sync_mutation_queue_seconds|sync_query_invalidation_lag_seconds|http_handle_duration_seconds|scheduled_job_backlog_seconds|node_executor_total_seconds|node_executor_cold_start_total)(_bucket|_sum|_count)?"
-            - action: labelkeep
-              regex: "__name__|job|instance|le|deployment|status|udf_type|runtime|endpoint|method|syscall|reason|env_type"
+              regex: "(.+)_(bucket|sum|count)"
+              target_label: __name__
+              replacement: "$${1}_vm$${2}"
+            # The label denylist (runbooks/black-metrics.md, "Data rule").
+            - action: labeldrop
+              regex: ".+_id|client_version|version|key"
+        - job_name: otelcol
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["127.0.0.1:8888"]
+              labels: {deployment: black}
   host_metrics:
     root_path: /hostfs
     collection_interval: 15s
     scrapers:
       cpu:
         metrics:
-          system.cpu.time: {enabled: true}
-          system.cpu.logical.count: {enabled: true}
+          system.cpu.frequency: {enabled: true}
+          system.cpu.physical.count: {enabled: true}
+          system.cpu.utilization: {enabled: true}
       load: {}
-      memory: {}
+      memory:
+        metrics:
+          system.linux.memory.available: {enabled: true}
+          system.linux.memory.dirty: {enabled: true}
+          system.memory.limit: {enabled: true}
+          system.memory.linux.hugepages.limit: {enabled: true}
+          system.memory.linux.hugepages.page_size: {enabled: true}
+          system.memory.linux.hugepages.reserved: {enabled: true}
+          system.memory.linux.hugepages.surplus: {enabled: true}
+          system.memory.linux.hugepages.usage: {enabled: true}
+          system.memory.linux.hugepages.utilization: {enabled: true}
+          system.memory.linux.shared: {enabled: true}
+          system.memory.page_size: {enabled: true}
+          system.memory.utilization: {enabled: true}
+      # The NVMe disks and zram; not the 64 network block devices of atlas.
       disk:
         include:
-          devices: ["nvme0n1", "nvme1n1"]
-          match_type: strict
+          devices: ["nvme.*", "zram.*"]
+          match_type: regexp
+      # Real filesystems only: overlay mounts are named after container
+      # layer ids.
       filesystem:
-        include_mount_points:
-          mount_points: ["/"]
+        include_fs_types:
+          fs_types: [btrfs, ext4, vfat, xfs]
           match_type: strict
+        metrics:
+          system.filesystem.utilization: {enabled: true}
+      # Not the veth pairs: named after container ids, a new one for every
+      # container start.
+      network:
+        exclude:
+          interfaces: ["veth.*"]
+          match_type: regexp
+        metrics:
+          system.network.conntrack.count: {enabled: true}
+          system.network.conntrack.max: {enabled: true}
+      paging:
+        metrics:
+          system.paging.utilization: {enabled: true}
+      # Counts only. The per-process scraper (names, command lines, owners)
+      # is not enabled.
+      processes: {}
 
 processors:
-  # Prometheus adds its own scrape series after metric_relabel_configs; only
-  # `up` and `scrape_duration_seconds` of them leave black.
-  filter/scrape:
-    error_mode: ignore
-    metrics:
-      metric:
-        - IsMatch(name, "^scrape_(samples_scraped|samples_post_metric_relabeling|series_added)$")
-  # The host's allowlist of metric names: whatever else the scrapers emit,
-  # now or after an upgrade, stays on black.
-  filter/host:
-    error_mode: ignore
-    metrics:
-      metric:
-        - not IsMatch(name, "^system\\.(cpu\\.(time|logical\\.count|load_average\\.(1m|5m|15m))|memory\\.usage|disk\\.(io|io_time|operations|operation_time|pending_operations|merged)|filesystem\\.(usage|inodes\\.usage))$")
+  # Sized by a load test on 2026-12-15 (runbooks/black-metrics.md,
+  # "Resources"): two backends of 46,000 series each peaked at 650 MiB.
+  # Above the soft limit (576 MiB) the collector refuses a scrape rather
+  # than grow.
   memory_limiter:
     check_interval: 1s
-    limit_mib: 96
-    spike_limit_mib: 24
-  # Per-CPU series would multiply the export by 16; the checker needs the
-  # host's total by state (user, system, wait, ...), so CPU time is summed
-  # over CPUs. Every other host label not listed here is dropped.
-  transform/host:
+    limit_mib: 720
+    spike_limit_mib: 144
+  # The cardinality guard strips a label only from gauges and delta sums (it
+  # cannot merge cumulative streams), so Convex's counters are read as
+  # gauges: each holds the cumulative value, which restarts at zero with its
+  # backend. Its histograms are gauges already (vmbucket, vmsum, vmcount).
+  transform/convex:
     error_mode: ignore
     metric_statements:
       - context: metric
         statements:
-          - aggregate_on_attributes("sum", ["state"]) where name == "system.cpu.time"
+          - convert_sum_to_gauge() where type == METRIC_DATA_TYPE_SUM
+  # A label gaining more than 500 values a day that it did not have the day
+  # before is removed from that metric (the metric stays, its series merge).
+  # Labels with a fixed set of values gain none after their first day, and
+  # the largest, `table`, has fewer than 500 (June's schema); a stray id or
+  # request-controlled label gains new values every day.
+  cardinality_guardian:
+    enforcement_mode: strip_and_reaggregate
+    max_cardinality_delta_per_epoch: 500
+    epoch_duration_seconds: 86400
+    never_drop_labels: [deployment, job, instance, vmrange]
+    max_tracker_count: 20000
+    top_offenders_count: 20
+    drop_log_max_per_epoch: 20
+  transform/host:
+    error_mode: ignore
+    metric_statements:
       - context: datapoint
         statements:
-          - keep_keys(attributes, ["state", "device", "direction", "mountpoint", "type"])
           - set(attributes["deployment"], "black")
   batch: {}
 
@@ -103,8 +159,7 @@ exporters:
       authenticator: bearertokenauth
     # A series not updated for four scrapes is dropped, so a restarted
     # backend's series that it has not recorded again do not linger with
-    # pre-restart values. Counters and histograms restart from zero with
-    # their backend; the checker treats a decrease as a reset.
+    # pre-restart values.
     metric_expiration: 1m
     without_scope_info: true
 
@@ -113,14 +168,22 @@ service:
   telemetry:
     logs:
       level: warn
+    # The collector's own metrics (including the cardinality guard's
+    # otelcol_processor_cardinality_* offenders), scraped by the otelcol job.
     metrics:
-      level: none
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
   pipelines:
     metrics/convex:
       receivers: [prometheus]
-      processors: [memory_limiter, filter/scrape, batch]
+      processors: [memory_limiter, transform/convex, cardinality_guardian, batch]
       exporters: [prometheus]
     metrics/host:
       receivers: [host_metrics]
-      processors: [memory_limiter, filter/host, transform/host, batch]
+      processors: [memory_limiter, transform/host, batch]
       exporters: [prometheus]

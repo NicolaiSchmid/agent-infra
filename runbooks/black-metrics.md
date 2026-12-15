@@ -1,9 +1,10 @@
 # black metrics for the status checker
 
 The MODUS status checker (`apps/status/` in NicolaiSchmid/june) scrapes
-latency and load figures from every deployment on a June turn's path and
-alerts when one rises with statistical significance (june repository,
-`.plans/2026-12-15-latency-monitoring.md`). black's part is one endpoint:
+every metric black has, keeps the full history for analysis in its admin
+dashboard, and alerts when a latency rises with statistical significance
+(june repository, `.plans/2026-12-15-latency-monitoring.md`). black's part
+is one endpoint:
 
 ```
 GET https://metrics.modusservice.com/metrics
@@ -11,25 +12,69 @@ Authorization: Bearer <key>
 ```
 
 It answers Prometheus text. Behind it is one OpenTelemetry Collector
-(contrib 0.166.0) that scrapes the Prometheus endpoints of June's and the
-gateway's production Convex backends every 15 seconds and reads black's own
-CPU, load, memory, disk and filesystem figures. Declared in
-`hosts/black/metrics.nix`, `hosts/black/metrics/` and
-`hosts/black/traefik/dynamic/metrics-deny.yml`; the two backends switch the
-endpoint on in `hosts/black/convex/deployments.nix`. Decided by Nicolai
-Schmid on 2026-12-15.
+(contrib 0.166.0) that every 15 seconds scrapes the Prometheus endpoints of
+June's and the gateway's production Convex backends, all of black's host
+figures and its own. Declared in `hosts/black/metrics.nix`,
+`hosts/black/metrics/` and `hosts/black/traefik/dynamic/metrics-deny.yml`;
+the two backends switch the endpoint on in
+`hosts/black/convex/deployments.nix`. Decided by Nicolai Schmid on
+2026-12-15: all metrics, full history.
 
 ## Data rule
 
 Technical state only, never client data, as the status pages plan requires
 ("No client data leaves black", june repository,
-`.plans/2026-12-09-status-pages.md`). `hosts/black/metrics/otelcol.yaml`
-holds the two allowlists that enforce it: the metric names that may leave
-and the labels they may carry. Convex labels its metrics by function type,
-runtime, status, HTTP route, syscall and rejection reason, never by
-function arguments, ids, users or firms. A metric or label added to Convex
-later stays on black until someone adds it to the allowlist in a reviewed
-change.
+`.plans/2026-12-09-status-pages.md`). Every metric name leaves black; labels
+are where data could hide, so labels are guarded twice, both in
+`hosts/black/metrics/otelcol.yaml`.
+
+**1. The denylist.** Dropped at the scrape, from every Convex metric:
+
+| Label | Where Convex sets it | Why it goes |
+|---|---|---|
+| `client_version` | `http_handle_duration_seconds` | Copied from the `Convex-Client` request header: any caller chooses its value |
+| `version` | `client_version_unsupported_total` | The same header, on a rejected request |
+| `.+_id`: `client_id`, `index_id`, `partition_id` | Isolate client hold time and pool counts, search index archives (cloud only), sync partitions | Identifiers. `partition_id` is only a small worker number, but the rule takes every label named like an id, including ones a later Convex version adds |
+| `key` | MySQL persistence (not used here) | A storage key |
+
+**2. Kept after review** (Convex source at `bb31399c`, the commit both
+backend images are built from), each with a fixed, technical set of values:
+
+| Labels | Values |
+|---|---|
+| `status`, `result`, `outcome`, `grpc_status`, `cache_status`, `cache_hit`, `hit` | Success, error kinds, HTTP and gRPC status codes |
+| `udf_type`, `runtime`, `env_type`, `environment`, `state`, `inner_type`, `outer_type` | Query, mutation, action, HTTP action; V8 or Node; the function runner's states |
+| `endpoint`, `method` | The matched route template of Convex's own API (`/api/query`, `/http/:user_http_action`, ...) and HTTP method, never a raw path: an unmatched request is `unknown` |
+| `syscall`, `op` | The name of a Convex syscall or op (`1.0/db/get`, ...) |
+| `table` | Table names from the June and gateway schemas (index cache, system table cleanup): names, no rows |
+| `identity`, `inner_observed_identity`, `outer_observed_identity`, `has_user_identity` | The kind of caller (system, admin, user) and booleans, never who |
+| `provider`, `algorithm`, `key_type` | The authentication provider configured on the deployment, JWT algorithms Convex recognizes, the deploy key's kind |
+| `reason`, `family`, `type`, `kind`, `source`, `phase`, `operation`, `mode`, `purpose`, `limit`, `format`, `label`, `pool_name`, `service_name`, `component`, `metric`, `metric_name`, `instance_name`, `binary`, `system_udf_path` | Fixed names from Convex's code: rejection reasons, error families, cache and pool names, Convex's own system functions |
+| Booleans (`cached`, `is_dynamic`, `is_system`, `is_system_index`, `is_test`, `is_paginated`, `is_bootstrapping`, `compressed`, `reused`, `optimistic`, `leader`, `tombstone`, `prev_rev`, `overlaps`, `filtered`, `prefix`) | true or false |
+| Search and vector labels (`search_type`, `search_file_type`, `vector_index_type`, `index_type`, `index_update_type`, `filter_type`, `cluster`, `attribution`, `resolution`, `convex_deployment`) | Index kinds and sizes |
+| `vmrange` | The bucket of a histogram (below) |
+
+**3. The cardinality guard** (`cardinality_guardian`). A label that gains
+more than 500 values in a day that it did not have the day before is removed
+from that metric; the metric stays, and its series that only differed in
+that label are merged. Every label above has a fixed set of values, which
+it sees completely on its first day and never grows after; the largest,
+`table`, stays below 500 (June's schema has 168 tables in `schema.ts` and a
+few dozen in its modules). A label that carries ids or request data gains
+new values every day, so it is removed once it passes 500 in a day, even if
+no one has added it to the denylist yet.
+`deployment`, `job`, `instance` and `vmrange` are never removed. The guard
+can only merge gauges, so Convex's counters are exported as gauges holding
+their cumulative value (below). Its own metrics are exported too:
+`otelcol_processor_cardinality_labels_stripped` (count of removals) and
+`otelcol_processor_cardinality_top_offenders` (`metric_name`, `label_key`).
+
+Host labels are bounded by configuration instead: disks `nvme*` and
+`zram*` (not atlas's 64 network block devices), real filesystems (`btrfs`,
+`ext4`, `vfat`, `xfs`; overlay mounts are named after container layer
+ids), network interfaces except `veth*` (named after containers, new on
+every start). The per-process scraper (process names, command lines,
+owners) is not enabled; `system.processes.*` are counts.
 
 Convex serves `/metrics` on both of its ports, ahead of any HTTP action.
 Traefik's `convex-metrics-deny` router answers 403 for `/metrics` on every
@@ -39,24 +84,45 @@ key.
 
 ## What is exposed
 
-| Series | Source | Labels |
+| Source | Series | Notes |
 |---|---|---|
-| `udf_service_request_seconds`, `udf_queue_seconds`, `application_function_runner_{total,wait,run}_seconds`, `function_runner_begin_tx_seconds` | Convex: function latency, queue and permit wait | `deployment`, `status`, `udf_type`, `runtime`, `env_type` |
-| `database_commit_{seconds,queue_seconds,client_seconds,persisted_seconds,persistence_write_seconds}`, `database_committer_full_total` | Convex: commit path to SQLite | `deployment`, `status` |
-| `http_handle_duration_seconds` | Convex: HTTP handling per route | `deployment`, `endpoint`, `method`, `status` |
-| `sync_mutation_queue_seconds`, `sync_query_invalidation_lag_seconds`, `database_subscription_invalidation_lag_seconds` | Convex: WebSocket sync and subscriptions | `deployment`, `status` |
-| `scheduled_job_backlog_seconds` | Convex: age of the oldest runnable scheduled job | `deployment` |
-| `udf_async_syscall_seconds`, `udf_fetch_seconds`, `node_executor_total_seconds`, `node_executor_cold_start_total` | Convex: syscalls, fetches, Node actions | `deployment`, `syscall`, `status`, `method` |
-| `udf_{user,system}_timeout_total`, `udf_execute_full_total`, `udf_rejected_before_execution_total`, `application_function_runner_wait_timeout_total` | Convex: timeouts and rejections | `deployment`, `reason`, `udf_type` |
-| `up`, `scrape_duration_seconds` | Collector: whether each backend answered | `deployment`, `job`, `instance` |
-| `target_info` | Collector: one per backend, the scrape target | `job`, `instance`, `server_address`, `server_port`, `url_scheme` |
-| `system_cpu_time_seconds_total` (summed over CPUs), `system_cpu_load_average_{1m,5m,15m}`, `system_cpu_logical_count` | black | `deployment="black"`, `state` |
-| `system_memory_usage_bytes` | black | `state` |
-| `system_disk_{io,io_time,operations,operation_time,pending_operations,merged}_*` | black, `nvme0n1` and `nvme1n1` | `device`, `direction` |
-| `system_filesystem_usage_bytes`, `system_filesystem_inodes_usage` | black, `/` | `device`, `mountpoint`, `state`, `type` |
+| Convex, `deployment="june-prod"` and `"modus-gateway-prod"` | Every metric Convex has recorded since its last start | Labels as above |
+| Convex histograms | `<name>_vmbucket{vmrange="<start>...<end>"}`, `<name>_vmsum`, `<name>_vmcount` | Gauges holding cumulative counts. 18 log-spaced buckets per decade from 1e-9 to 1e18; only non-empty buckets appear. Count of observations at or above a bound = sum of the buckets whose start is at or above it |
+| Convex counters | `<name>` (most end in `_total`) | Gauges holding the cumulative count |
+| Both | Restart at zero when their backend restarts; a decrease is a reset | |
+| Host, `deployment="black"` | `system_cpu_*` (time and utilization per CPU and state, frequency, counts, load averages), `system_memory_*` and `system_linux_memory_*` (usage, utilization, limit, hugepages, dirty, shared), `system_disk_*` (io, io_time, operations, operation_time, pending, merged, weighted_io_time), `system_filesystem_*`, `system_network_*` (io, packets, errors, dropped, connections, conntrack), `system_paging_*`, `system_processes_*` | Every metric of the scrapers, optional ones included |
+| Collector, `deployment="black"`, `job="otelcol-contrib"` | `otelcol_*`: receiver, processor (refusals, cardinality guard), exporter, process | `instance` is the collector's run id, new at every start |
+| Scrape health | `up`, `scrape_duration_seconds`, `scrape_samples_*`, `scrape_series_added`, `target_info` | `up{deployment="june-prod"}` 0 = that backend did not answer |
 
-Convex histograms come with `_bucket`, `_sum` and `_count`. A series appears
-only once Convex has recorded it at least once since its last start.
+Why the renaming: Convex exposes VictoriaMetrics histograms (`# TYPE <name>
+vmhistogram`), which the Prometheus text parser rejects, failing the whole
+scrape. nginx (`metrics/rewrite.conf`) rewrites that type line, and the
+collector renames `_bucket`, `_sum` and `_count` to `_vmbucket`, `_vmsum`,
+`_vmcount`, without which the three would be folded into one series and
+the buckets lost. Checked with the pinned images on 2026-12-15.
+
+## Series count and resources
+
+From Convex's registrations at `bb31399c`: 622 metrics, of which 478 live
+in crates a self-hosted SQLite backend runs (327 of all are histograms).
+A series only appears once its backend has recorded it. If every one of
+those 478 were recorded with the label combinations they can take and 25
+non-empty buckets per histogram, one backend would expose about 44,000
+series; June's busiest are `http_handle_duration_seconds` (route template
+× method × status), `udf_op_seconds`, `udf_syscall_seconds`,
+`sync_handle_message_seconds` and the per-table index cache histograms.
+Expected in practice: 10,000 to 20,000 for June prod, fewer for the
+gateway, about 1,000 for the host and the collector. Measure after the
+switch: `curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -vc '^#'`.
+
+Load test on 2026-12-15 with the pinned images: two fake backends of 46,000
+series each (93,000 exported) peaked at 650 MiB resident while being
+scraped, 64 ms per backend scrape, nothing refused. So the collector gets
+896m (`GOMEMLIMIT` 720 MiB, memory limiter 720 MiB with a 144 MiB spike
+allowance: above 576 MiB it refuses a scrape rather than grow), nginx 32m,
+`metrics.slice` 960M hard with no swap and 75% of one CPU. At the expected
+size it should sit near 250 to 300 MiB. The first to go in a host-wide
+OOM.
 
 ## Setup
 
@@ -67,14 +133,14 @@ only once Convex has recorded it at least once since its last start.
    the `convex-june-prod` and `convex-modus-gateway-prod` backends: June prod
    is unavailable while its backend restarts (about a minute; open
    WebSocket clients reconnect, running actions are cut). Pick a quiet hour.
-3. Hand the key to the checker:
+3. Hand the key to the checker, from the root of the june repository:
 
    ```sh
    ssh root@black black-metrics-key | pnpm --dir apps/status exec wrangler secret put BLACK_METRICS_KEY --config wrangler.pager.jsonc
    ```
 
-   (run from the root of the june repository) and set the pager's plain
-   variable `BLACK_METRICS_URL=https://metrics.modusservice.com/metrics` in
+   and set the pager's plain variable
+   `BLACK_METRICS_URL=https://metrics.modusservice.com/metrics` in
    `apps/status/wrangler.pager.jsonc`.
 
 ## Deploy
@@ -90,22 +156,26 @@ On black:
 ```sh
 systemctl status black-metrics
 key=$(black-metrics-key)
-curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -c '^udf_service_request_seconds_bucket'
 curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep '^up{'
+curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -c '_vmbucket{'
+curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -vc '^#'
+curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -E 'client_version=|_id="' | head   # nothing
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:13300/metrics   # 401
+docker stats --no-stream black-metrics-otelcol-1
 ```
 
 From anywhere:
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' https://metrics.modusservice.com/metrics        # 401
-curl -s -o /dev/null -w '%{http_code}\n' https://apis.junepartner.com/metrics            # 403
+curl -s -o /dev/null -w '%{http_code}\n' https://metrics.modusservice.com/metrics          # 401
+curl -s -o /dev/null -w '%{http_code}\n' https://apis.junepartner.com/metrics              # 403
 curl -s -o /dev/null -w '%{http_code}\n' https://june-prod.convex.modusservice.com/metrics # 403
-curl -s -o /dev/null -w '%{http_code}\n' https://inference.modusservice.com/metrics      # 403
+curl -s -o /dev/null -w '%{http_code}\n' https://inference.modusservice.com/metrics        # 403
 ```
 
-Both `up` series must be 1. A 0 means the collector cannot reach that
-backend on `traefik-public`, or the backend still has the endpoint off.
+Both Convex `up` series must be 1. A 0 means nginx cannot reach that
+backend on `traefik-public`, the backend still has the endpoint off, or the
+scrape failed to parse (the collector's log names the line).
 
 ## Rotate the key
 
@@ -130,10 +200,3 @@ directory). So a rotation has no gap:
 
 Deleting the file and restarting `black-metrics` generates a fresh key,
 with a gap until the checker has it.
-
-## Resources
-
-The collector runs in `metrics.slice` (160M hard, a quarter of one CPU),
-outside `client-data.slice`, with a container limit of 128m and the
-collector's own memory limiter at 96 MiB. The first to go in a host-wide
-OOM.

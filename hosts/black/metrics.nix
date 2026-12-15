@@ -1,17 +1,20 @@
 # black's metrics for the MODUS status checker (june repository,
 # .plans/2026-12-15-latency-monitoring.md, step 4): one OpenTelemetry
 # Collector (metrics/compose.yaml, metrics/otelcol.yaml) that scrapes the
-# production Convex backends' Prometheus endpoints and black's own host
-# figures, served as https://metrics.modusservice.com/metrics behind a
-# bearer key. Operations: runbooks/black-metrics.md.
+# production Convex backends' Prometheus endpoints (through nginx,
+# metrics/rewrite.conf) and black's own host figures, served as
+# https://metrics.modusservice.com/metrics behind a bearer key. Operations:
+# runbooks/black-metrics.md.
 #
-# - Technical state only, never client data: the allowlists in
-#   otelcol.yaml decide what leaves black.
+# - Every metric; technical state only, never client data: the label
+#   denylist and the cardinality guard in otelcol.yaml.
 # - The key: <stateDir>/metrics/key/token, generated once (64 hex
 #   characters), readable only by root and the collector's user;
 #   `black-metrics-key` prints it for the checker's BLACK_METRICS_KEY.
-# - metrics.slice, outside client-data.slice: a hard 160M ceiling of its
-#   own, so the collector cannot add to the Convex backends' memory pressure.
+# - metrics.slice, outside client-data.slice: a hard ceiling of its own
+#   (the collector's 896m and nginx's 32m, plus a little), so the collector
+#   cannot add to the Convex backends' memory pressure. Sizing:
+#   runbooks/black-metrics.md, "Resources".
 {stateDir}: {
   config,
   pkgs,
@@ -28,6 +31,9 @@
     METRICS_KEY_DIR=${keyDir}
     METRICS_PORT=13300
     METRICS_HOST=${hostname}
+    METRICS_REWRITE_CONFIG=${./metrics/rewrite.conf}
+    METRICS_REWRITE_INCLUDE=${./metrics/vmhistogram.conf}
+    METRICS_MEMORY=896m
   '';
   docker = "${config.virtualisation.docker.package}/bin/docker";
   compose = "${docker} compose -p black-metrics --project-directory ${dir} -f ${./metrics/compose.yaml} --env-file ${envFile}";
@@ -46,10 +52,10 @@ in {
   systemd.slices.metrics = {
     description = "Metrics collector for the status checker";
     sliceConfig = {
-      MemoryMax = "160M";
-      MemoryHigh = "160M";
+      MemoryMax = "960M";
+      MemoryHigh = "960M";
       MemorySwapMax = "0";
-      CPUQuota = "25%";
+      CPUQuota = "75%";
       CPUWeight = 10;
       IOWeight = 10;
     };

@@ -40,8 +40,8 @@ services:
       # Nothing leaves the host: no usage beacon (self-hosted/advanced/
       # disabling_logging.md), function logs redacted in responses to
       # clients, and no metrics endpoint unless an entry in deployments.nix
-      # switches it on for the collector (metrics.nix), which exports an
-      # allowlist of it.
+      # switches it on for the collector (metrics.nix), which drops its
+      # id-bearing labels before export.
       DISABLE_BEACON: "true"
       DISABLE_METRICS_ENDPOINT: "true"
       REDACT_LOGS_TO_CLIENT: "true"
