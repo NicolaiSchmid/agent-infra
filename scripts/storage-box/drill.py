@@ -8,6 +8,7 @@ everything writes its receipt, to --receipt outside that directory; it holds cou
 and digests, no records.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -51,6 +52,12 @@ def main():
     # deleting it: its three files, plus at most the age payload. A leftover
     # exercise-* directory means an interrupted drill whose container may still
     # run; it is refused so the operator removes that first.
+    # One drill per extraction: the lock is held until the directory is gone.
+    try:
+        lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        p.error(f'{root} cannot be locked for this drill: {error}')
     entries = {entry.name: entry for entry in root.iterdir()} if root.is_dir() else {}
     required = ('manifest.json', 'recovery.tar', 'export.zip')
     extra = [n for n, e in entries.items() if n not in required
@@ -185,14 +192,15 @@ def drill(root, cli, leftovers):
         raise
     finally:
         # Only resources created by this invocation; never global prune.
-        def absent(kind, ident):
-            check = subprocess.run(['docker', kind, 'inspect', ident], capture_output=True)
-            return check.returncode != 0 and b'No such' in check.stderr
+        def absent(listing):
+            # A listing that succeeds and names nothing; any Docker error counts as left over.
+            check = subprocess.run(['docker', *listing], capture_output=True)
+            return check.returncode == 0 and not check.stdout.strip()
         subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True)
-        if not absent('container', name):
+        if not absent(['ps', '-a', '-q', '--filter', f'name=^/{name}$']):
             leftovers.append(f'container {name}')
         subprocess.run(['docker', 'network', 'rm', network], capture_output=True)
-        if not absent('network', network):
+        if not absent(['network', 'ls', '-q', '--filter', f'name=^{network}$']):
             leftovers.append(f'network {network}')
         # The backend wrote the restored database as its own user; remove it with
         # the same image so the directory can be deleted without root. Whether
