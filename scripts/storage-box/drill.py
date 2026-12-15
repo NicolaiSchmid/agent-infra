@@ -79,9 +79,6 @@ def main():
         receipt = drill(root, a.cli, leftovers)
     finally:
         shutil.rmtree(root, ignore_errors=True)
-        # Cleanup is done: a SIGTERM that arrived during it now ends the drill
-        # before any receipt is written.
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
         if root.exists():
             leftovers.append(f'directory {root}')
         if leftovers:
@@ -91,6 +88,9 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
         print(f'removed restored copy {root}')
+        # Cleanup is done and reported: a SIGTERM that arrived during it now ends
+        # the drill before any receipt is written.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
     # Only a drill that verified the restore and removed every copy gets a receipt.
     with receipt_path.open('x') as out:
         out.write(json.dumps(dict(receipt, restored_copy_removed=True), indent=2))
@@ -198,9 +198,12 @@ def drill(root, cli, leftovers):
     except BaseException:
         # Only the backend's exit state, never its log lines: they can name
         # restored records and would outlive the restored copy.
-        state = subprocess.run(['docker', 'inspect', '--format',
-                                '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}', name],
-                               capture_output=True, text=True).stdout.strip()
+        try:
+            state = subprocess.run(['docker', 'inspect', '--format',
+                                    '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}', name],
+                                   capture_output=True, text=True, timeout=30).stdout.strip()
+        except Exception:
+            state = 'unknown'
         print(f'isolated backend: {state or "not created"}', file=sys.stderr)
         raise
     finally:
