@@ -176,6 +176,15 @@ def main() -> None:
                 flush=True,
             )
             save_state(state, head)
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403):
+                # A rotated admin key: exit, and systemd restarts the poller
+                # with the current credential.
+                print(f"{deployment}: backend refused the admin key ({error.code}); restarting to reload it", file=sys.stderr, flush=True)
+                sys.exit(1)
+            print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, BACKOFF_MAX_S)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
