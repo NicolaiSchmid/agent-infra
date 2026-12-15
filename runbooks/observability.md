@@ -48,7 +48,10 @@ twice. Count `executionId` values (`count_uniq`), not lines.
 Container output is read from Docker's log files with a saved position, so
 output written while Vector is down ships once it is back (as long as
 Docker has not rotated it away: 5 files of 20 MB per container). The first
-start ships everything Docker still keeps. A new
+start ships everything Docker still keeps. A container that is created and
+removed again within about a second, or while Vector restarts, takes its
+log file with it before Vector opens it; black's containers are long-lived
+compose services, so this concerns one-off `docker run --rm` commands. A new
 container's first lines may carry its short id instead of its name for up
 to 30 seconds; every container's id, name and compose labels are logged
 once when it is first seen (`{source="journald", stream="container-map"}`),
