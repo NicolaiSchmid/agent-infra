@@ -134,8 +134,12 @@
           [[ "$current" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "$day: bad generation marker" >&2; exit 1; }
           prune "$day" "$current"
         else
-          # Cut short before its first switch: no generation to keep yet. It
-          # is uploaded again below, and that switch cleans up.
+          # Cut short before its first switch: nothing of it is complete, so
+          # every generation goes; it is uploaded again below.
+          gens=$(rclone lsf --dirs-only "${remote}/victorialogs/partitions/$day/" 2>/dev/null || true)
+          for other in $gens; do
+            rclone purge "${remote}/victorialogs/partitions/$day/''${other%/}"
+          done
           grep -vx "$day" "$pending" > "$pending.tmp" || true
           mv "$pending.tmp" "$pending"
         fi
@@ -169,14 +173,14 @@
         gen=$(date -u +%Y%m%dT%H%M%SZ)
         taken=$(date +%s)
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
+        # Noted before the upload, cleared after the cleanup, so a run cut
+        # short anywhere in between is cleaned up by the next one.
+        echo "$day" >> "$pending"
         if [ -n "$old_gen" ]; then
           rclone copy --copy-dest "${remote}/victorialogs/partitions/$day/$old_gen" "$snapshot" "${remote}/victorialogs/partitions/$day/$gen"
         else
           rclone copy "$snapshot" "${remote}/victorialogs/partitions/$day/$gen"
         fi
-        # Noted before the switch, cleared after the cleanup, so a run cut
-        # short in between is cleaned up by the next one.
-        echo "$day" >> "$pending"
         printf '%s' "$gen" | rclone rcat "${remote}/victorialogs/complete/$day"
         # Changes after the snapshot are newer than this and go next time.
         touch -d "@$taken" "$progress/days/$day"

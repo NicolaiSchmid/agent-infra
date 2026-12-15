@@ -237,9 +237,10 @@ in {
           read_from = "beginning";
           # Files are read fairly, not oldest first: one busy container must
           # not hold up the others until Docker rotates their output away.
-          # Let go of a rotated file after 10 minutes, so a file Docker
-          # deleted does not keep its space on black's full disk.
-          rotate_wait_secs = 600;
+          # Let go of a rotated file after 2 minutes, so a file Docker
+          # deleted keeps its space (at most one 20 MB file per container)
+          # only briefly on black's full disk.
+          rotate_wait_secs = 120;
           max_line_bytes = 2000000;
         };
         convex = {
