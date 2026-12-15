@@ -11,7 +11,7 @@
 # collector's own remote-write exporter: its write-ahead log has no size
 # bound. It also ships its own and Vector's metrics.
 #
-# Logs: Vector reads the journal, every Docker container's output, and the
+# Logs: Vector reads the journal, every Docker container's log file, and the
 # function logs of June's and the gateway's production Convex backends,
 # which a small poller per deployment (metrics/convex-function-logs.py) takes
 # from the backend's log stream with its admin key. The keys stay on black:
@@ -105,6 +105,31 @@
     ];
   };
 
+  containersCsv = "/run/vector-containers/containers.csv";
+  containersTable = pkgs.writeShellApplication {
+    name = "vector-containers";
+    runtimeInputs = [config.virtualisation.docker.package pkgs.coreutils pkgs.diffutils pkgs.systemd];
+    text = ''
+      dir=$(dirname ${containersCsv})
+      mkdir -p "$dir"
+      tmp=$(mktemp "$dir/.containers.XXXXXX")
+      {
+        echo "id,name,project,service"
+        docker ps -a --no-trunc --format '{{.ID}},{{.Names}},{{.Label "com.docker.compose.project"}},{{.Label "com.docker.compose.service"}}'
+      } > "$tmp"
+      chmod 0644 "$tmp"
+      if cmp -s "$tmp" ${containersCsv}; then
+        rm -f "$tmp"
+        exit 0
+      fi
+      mv "$tmp" ${containersCsv}
+      # Vector loads enrichment tables at start and on reload.
+      if [ "''${1:-}" != --no-reload ]; then
+        systemctl try-reload-or-restart vector.service
+      fi
+    '';
+  };
+
   poller = pkgs.writers.writePython3Bin "convex-function-logs" {
     flakeIgnore = ["E501"];
   } (builtins.readFile ./metrics/convex-function-logs.py);
@@ -138,6 +163,21 @@ in {
     journaldAccess = false;
     settings = {
       data_dir = "/var/lib/vector";
+      # Container id to name and compose labels, written by vector-containers
+      # (below) whenever the set of containers changes.
+      enrichment_tables.containers = {
+        type = "file";
+        file = {
+          path = containersCsv;
+          encoding.type = "csv";
+        };
+        schema = {
+          id = "string";
+          name = "string";
+          project = "string";
+          service = "string";
+        };
+      };
       sources = {
         journald = {
           type = "journald";
@@ -148,11 +188,16 @@ in {
           # still ship.
           current_boot_only = false;
         };
+        # Docker's json-file logs, read as files: Vector keeps its position
+        # in each (data_dir), so output written while Vector is down ships
+        # after it. The first start begins at their ends. Containers on the
+        # journald driver (messages) have no such files; they come from the
+        # journal.
         docker = {
-          type = "docker_logs";
-          docker_host = "unix:///run/docker.sock";
-          # On the journald driver; shipped from the journal (below).
-          exclude_containers = ["messages-"];
+          type = "file";
+          include = ["/var/lib/docker/containers/*/*-json.log*"];
+          read_from = "end";
+          max_line_bytes = 2000000;
         };
         convex = {
           type = "http_server";
@@ -187,11 +232,23 @@ in {
           source = ''
             .host = "black"
             .source = "docker"
-            .output = .stream
-            .stream = .container_name
-            .compose_project = .label."com.docker.compose.project"
-            .compose_service = .label."com.docker.compose.service"
-            del(.label)
+            m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
+            id = string(m.id) ?? ""
+            parsed = parse_json(string!(.message)) ?? {}
+            line = object(parsed) ?? {}
+            .message = strip_whitespace(string(line.log) ?? string!(.message))
+            .output = line.stream
+            .timestamp = parse_timestamp(string(line.time) ?? "", "%+") ?? now()
+            row = get_enrichment_table_record("containers", {"id": id}) ?? {}
+            if exists(row.name) {
+              .stream = row.name
+            } else {
+              .stream = slice(id, 0, 12) ?? "unknown"
+            }
+            .compose_project = row.project
+            .compose_service = row.service
+            .container_id = id
+            del(.file)
           '';
         };
         convex_shaped = {
@@ -216,7 +273,7 @@ in {
                 "deployment": .deployment, "timestamp": .timestamp,
                 "kind": .kind, "udfType": .udfType, "identifier": .identifier,
                 "executionId": .executionId, "requestId": .requestId,
-                "message": truncate(string!(.message), 10000),
+                "message": truncate(.message, 10000),
                 "cut": "event over 1.5 MB; log lines, error and other fields dropped"
               }
             }
@@ -259,9 +316,12 @@ in {
   systemd.services =
     {
       vector.serviceConfig = {
-        # The journal, and Docker's socket for container output (root-equivalent;
-        # Vector only reads logs through it).
-        SupplementaryGroups = ["systemd-journal" "docker"];
+        # The journal, and Docker's log files (root's): read-only access to
+        # every file, nothing else of root's.
+        SupplementaryGroups = ["systemd-journal"];
+        AmbientCapabilities = lib.mkForce ["CAP_DAC_READ_SEARCH"];
+        CapabilityBoundingSet = ["CAP_DAC_READ_SEARCH"];
+        ExecStartPre = "+${containersTable}/bin/vector-containers --no-reload";
         Slice = "metrics.slice";
         MemoryMax = "192M";
         CPUQuota = "25%";
@@ -309,6 +369,14 @@ in {
       };
     }
     // {
+      vector-containers = {
+        description = "Refresh Vector's container name table";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${containersTable}/bin/vector-containers";
+        };
+      };
+
       vmagent-history-key = {
         description = "Restart vmagent-history for a changed metrics key";
         serviceConfig = {
@@ -318,6 +386,15 @@ in {
       };
     }
     // lib.mergeAttrsList (map pollerService shipped);
+
+  # A new container's first lines may carry its short id until this runs.
+  systemd.timers.vector-containers = {
+    wantedBy = ["timers.target"];
+    timerConfig = {
+      OnBootSec = "1min";
+      OnUnitActiveSec = "30s";
+    };
+  };
 
   systemd.paths.vmagent-history-key = {
     wantedBy = ["multi-user.target"];

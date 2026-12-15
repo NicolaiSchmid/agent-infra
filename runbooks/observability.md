@@ -45,12 +45,11 @@ Function logs are delivered at least once: in the rare case that Vector
 took a batch but the poller missed the acknowledgement, the batch arrives
 twice. Count `executionId` values (`count_uniq`), not lines.
 
-One gap: Vector reads container output from Docker as it happens and keeps
-no position, so output written while Vector itself is down (a switch, a
-restart) is not shipped. The messages containers log to the journal and
-are read from there, so they have no such gap. Docker still keeps it on black (5 files of 20 MB
-per container): `docker logs --since <time> <container>`. The journal and
-function logs resume from their positions.
+Container output is read from Docker's log files with a saved position, so
+output written while Vector is down ships once it is back (as long as
+Docker has not rotated it away: 5 files of 20 MB per container). A new
+container's first lines may carry its short id instead of its name for up
+to 30 seconds.
 
 ## Label conventions
 
@@ -74,7 +73,7 @@ function logs resume from their positions.
 | `source` | `stream` | Fields worth knowing |
 |---|---|---|
 | `journald` | the syslog identifier or unit (`sshd`, `convex-june-prod.service`, `kernel`) | `_SYSTEMD_UNIT`, `PRIORITY`, `_PID` |
-| `docker` | the container name (`convex-june-prod-backend-1`) | `compose_project`, `compose_service`, `output` (`stdout` or `stderr`) |
+| `docker` | the container name (`convex-june-prod-backend-1`) | `compose_project`, `compose_service`, `container_id`, `output` (`stdout` or `stderr`) |
 | `convex-function` | the deployment (`june-prod`) | `identifier` (module:function), `udfType`, `kind` (`Completion`, `Progress`), `error`, `logLines`, `executionTime`, `requestId`, `executionId`, `cachedResult`, `caller` |
 
 `host` is always `black`. `_msg` is the log line; for Convex function logs
