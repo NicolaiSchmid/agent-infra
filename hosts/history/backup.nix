@@ -125,18 +125,25 @@
         grep -vx "$1" "$pending" > "$pending.tmp" || true
         mv "$pending.tmp" "$pending"
       }
+      complete=$(rclone lsf ${remote}/victorialogs/complete/)
       while read -r day; do
         [ -n "$day" ] || continue
-        current=$(rclone cat "${remote}/victorialogs/complete/$day")
-        prune "$day" "$current"
+        if grep -qx "$day" <<<"$complete"; then
+          current=$(rclone cat "${remote}/victorialogs/complete/$day")
+          prune "$day" "$current"
+        else
+          # Cut short before its first switch: no generation to keep yet. It
+          # is uploaded again below, and that switch cleans up.
+          grep -vx "$day" "$pending" > "$pending.tmp" || true
+          mv "$pending.tmp" "$pending"
+        fi
       done < <(sort -u "$pending")
       # Assignments, so a failing find fails the run (errexit) before the
       # watermark moves.
       days=$(find "$partitions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
       days=$(printf '%s\n' "$days" | sort -r)
-      # What the backup has complete; a day missing there is uploaded again
-      # even if it did not change.
-      complete=$(rclone lsf ${remote}/victorialogs/complete/)
+      # What the backup has complete (listed above); a day missing there is
+      # uploaded again even if it did not change.
       for day in $days; do
         dir="$partitions/$day"
         if [ -e "$stamp_file" ] && grep -qx "$day" <<<"$complete"; then
