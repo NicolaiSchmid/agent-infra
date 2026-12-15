@@ -23,6 +23,10 @@ import urllib.request
 import zipfile
 
 
+# Deferred while a restored copy is being removed.
+STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
+
+
 def inventory(path):
     records, blobs = {}, {}
     with zipfile.ZipFile(path) as z:
@@ -78,6 +82,8 @@ def main():
     try:
         receipt = drill(root, a.cli, leftovers)
     finally:
+        # SIGTERM and Ctrl-C wait until the restored copy is gone and reported.
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
         shutil.rmtree(root, ignore_errors=True)
         if root.exists():
             leftovers.append(f'directory {root}')
@@ -88,9 +94,9 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
         print(f'removed restored copy {root}')
-        # Cleanup is done and reported: a SIGTERM that arrived during it now ends
-        # the drill before any receipt is written.
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        # Cleanup is done and reported: a stop signal that arrived during it now
+        # ends the drill before any receipt is written.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
     # Only a drill that verified the restore and removed every copy gets a receipt.
     with receipt_path.open('x') as out:
         out.write(json.dumps(dict(receipt, restored_copy_removed=True), indent=2))
@@ -207,10 +213,10 @@ def drill(root, cli, leftovers):
         print(f'isolated backend: {state or "not created"}', file=sys.stderr)
         raise
     finally:
-        # Only resources created by this invocation; never global prune. A
-        # SIGTERM waits until cleanup is done (unblocked in main); every Docker
+        # Only resources created by this invocation; never global prune. Stop
+        # signals wait until cleanup is done (unblocked in main); every Docker
         # call is time-limited so a hung daemon cannot hold the cleanup.
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
         helper = name + '-cleanup'
         pending = {f'container {c}': (['rm', '-f', '-v', c], ['ps', '-a', '-q', '--filter', f'name=^/{c}$'])
                    for c in (name, helper)}
