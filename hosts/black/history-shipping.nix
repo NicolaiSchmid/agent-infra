@@ -239,15 +239,19 @@ in {
             .log = string(line.log) ?? string!(.message)
             .output = line.stream
             .dtime = line.time
+            m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
+            .cid = string(m.id) ?? ""
             del(.message)
           '';
         };
         # Docker's json-file driver splits lines longer than 16 KiB into
-        # records without the trailing newline; join them back per file.
+        # records without the trailing newline; join them back.
         docker_joined = {
           type = "reduce";
           inputs = ["docker_parsed"];
-          group_by = ["file" "output"];
+          # Per container and output, not per file: a rotation can fall
+          # between two fragments of one line.
+          group_by = ["cid" "output"];
           merge_strategies.log = "concat_raw";
           # 64 fragments of 16 KiB: a line never grows past 1 MiB here, well
           # under VictoriaLogs' 2 MB (a longer one continues in the next
@@ -262,8 +266,8 @@ in {
           source = ''
             .host = "black"
             .source = "docker"
-            m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
-            id = string(m.id) ?? ""
+            id = string(.cid) ?? ""
+            del(.cid)
             # Only Docker's record terminator; the line itself stays as written.
             .message = replace(string(.log) ?? "", r'\r?\n$', "")
             .timestamp = parse_timestamp(string(.dtime) ?? "", "%+") ?? now()

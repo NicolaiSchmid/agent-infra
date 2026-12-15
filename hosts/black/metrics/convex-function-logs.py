@@ -89,12 +89,23 @@ def unshipped(entries: list, last: str) -> list:
     return entries
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The admin key goes to the backend on loopback and nowhere else: a
+    redirect is an error, never followed with the key."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+BACKEND = urllib.request.build_opener(NoRedirect)
+
+
 def poll(backend: str, key: str, cursor: float) -> tuple[list, float]:
     req = urllib.request.Request(
         f"{backend}/api/stream_function_logs?cursor={cursor!r}",
         headers={"Authorization": f"Convex {key}", "Convex-Client": CLIENT},
     )
-    with urllib.request.urlopen(req, timeout=POLL_TIMEOUT_S) as res:
+    with BACKEND.open(req, timeout=POLL_TIMEOUT_S) as res:
         raw = res.read(MAX_RESPONSE_BYTES + 1)
     if len(raw) > MAX_RESPONSE_BYTES:
         raise BacklogTooLarge
