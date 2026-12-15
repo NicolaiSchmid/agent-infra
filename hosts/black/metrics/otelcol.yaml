@@ -62,6 +62,13 @@ receivers:
           match_type: strict
 
 processors:
+  # Prometheus adds its own scrape series after metric_relabel_configs; only
+  # `up` and `scrape_duration_seconds` of them leave black.
+  filter/scrape:
+    error_mode: ignore
+    metrics:
+      metric:
+        - IsMatch(name, "^scrape_(samples_scraped|samples_post_metric_relabeling|series_added)$")
   memory_limiter:
     check_interval: 1s
     limit_mib: 96
@@ -103,7 +110,7 @@ service:
   pipelines:
     metrics/convex:
       receivers: [prometheus]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, filter/scrape, batch]
       exporters: [prometheus]
     metrics/host:
       receivers: [host_metrics]

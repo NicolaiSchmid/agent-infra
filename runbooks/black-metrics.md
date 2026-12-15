@@ -49,7 +49,8 @@ key.
 | `udf_async_syscall_seconds`, `udf_fetch_seconds`, `node_executor_total_seconds`, `node_executor_cold_start_total` | Convex: syscalls, fetches, Node actions | `deployment`, `syscall`, `status`, `method` |
 | `udf_{user,system}_timeout_total`, `udf_execute_full_total`, `udf_rejected_before_execution_total`, `application_function_runner_wait_timeout_total` | Convex: timeouts and rejections | `deployment`, `reason`, `udf_type` |
 | `up`, `scrape_duration_seconds` | Collector: whether each backend answered | `deployment`, `job`, `instance` |
-| `system_cpu_time_seconds_total` (summed over CPUs), `system_cpu_load_average_{1m,5m,15m}` | black | `deployment="black"`, `state` |
+| `target_info` | Collector: one per backend, the scrape target | `job`, `instance`, `server_address`, `server_port`, `url_scheme` |
+| `system_cpu_time_seconds_total` (summed over CPUs), `system_cpu_load_average_{1m,5m,15m}`, `system_cpu_logical_count` | black | `deployment="black"`, `state` |
 | `system_memory_usage_bytes` | black | `state` |
 | `system_disk_{io,io_time,operations,operation_time,pending_operations,merged}_*` | black, `nvme0n1` and `nvme1n1` | `device`, `direction` |
 | `system_filesystem_usage_bytes`, `system_filesystem_inodes_usage` | black, `/` | `device`, `mountpoint`, `state`, `type` |
