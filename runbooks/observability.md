@@ -50,7 +50,9 @@ output written while Vector is down ships once it is back (as long as
 Docker has not rotated it away: 5 files of 20 MB per container). The first
 start ships everything Docker still keeps. A new
 container's first lines may carry its short id instead of its name for up
-to 30 seconds.
+to 30 seconds; every container's id, name and compose labels are logged
+once when it is first seen (`{source="journald", stream="container-map"}`),
+so `container_id` names those lines too.
 
 ## Label conventions
 

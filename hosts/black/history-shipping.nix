@@ -110,7 +110,7 @@
   containersCsv = "/run/vector-containers/containers.csv";
   containersTable = pkgs.writeShellApplication {
     name = "vector-containers";
-    runtimeInputs = [config.virtualisation.docker.package pkgs.coreutils pkgs.diffutils pkgs.systemd];
+    runtimeInputs = [config.virtualisation.docker.package pkgs.coreutils pkgs.diffutils pkgs.systemd pkgs.util-linux];
     text = ''
       dir=$(dirname ${containersCsv})
       mkdir -p "$dir"
@@ -126,6 +126,18 @@
         rm -f "$tmp"
         exit 0
       fi
+      # Every container seen for the first time, into the journal and so
+      # into the history: a lasting id-to-name record for the lines a new
+      # container wrote before this table knew it (runbooks/observability.md).
+      if [ -e ${containersCsv} ]; then
+        new=$(comm -13 <(sort ${containersCsv}) <(sort "$tmp"))
+      else
+        new=$(tail -n +2 "$tmp")
+      fi
+      printf '%s\n' "$new" | while IFS=, read -r id name project service; do
+        [ -n "$id" ] && [ "$id" != id ] || continue
+        logger -t container-map "container_id=$id name=$name project=$project service=$service"
+      done
       mv "$tmp" ${containersCsv}
       # Vector loads enrichment tables at start and on reload.
       if [ "''${1:-}" != --no-reload ]; then
