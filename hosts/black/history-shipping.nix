@@ -230,19 +230,40 @@ in {
             }
           '';
         };
-        docker_shaped = {
+        docker_parsed = {
           type = "remap";
           inputs = ["docker"];
+          source = ''
+            parsed = parse_json(string!(.message)) ?? {}
+            line = object(parsed) ?? {}
+            .log = string(line.log) ?? string!(.message)
+            .output = line.stream
+            .dtime = line.time
+            del(.message)
+          '';
+        };
+        # Docker's json-file driver splits lines longer than 16 KiB into
+        # records without the trailing newline; join them back per file.
+        docker_joined = {
+          type = "reduce";
+          inputs = ["docker_parsed"];
+          group_by = ["file"];
+          merge_strategies.log = "concat_raw";
+          ends_when = "ends_with(to_string(.log) ?? \"\\n\", \"\\n\")";
+          expire_after_ms = 5000;
+        };
+        docker_shaped = {
+          type = "remap";
+          inputs = ["docker_joined"];
           source = ''
             .host = "black"
             .source = "docker"
             m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
             id = string(m.id) ?? ""
-            parsed = parse_json(string!(.message)) ?? {}
-            line = object(parsed) ?? {}
-            .message = strip_whitespace(string(line.log) ?? string!(.message))
-            .output = line.stream
-            .timestamp = parse_timestamp(string(line.time) ?? "", "%+") ?? now()
+            .message = strip_whitespace(string(.log) ?? "")
+            .timestamp = parse_timestamp(string(.dtime) ?? "", "%+") ?? now()
+            del(.log)
+            del(.dtime)
             row = get_enrichment_table_record("containers", {"id": id}) ?? {}
             if exists(row.name) {
               .stream = row.name

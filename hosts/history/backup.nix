@@ -95,7 +95,8 @@
       for day in $days; do
         dir="$partitions/$day"
         if [ -e "$stamp_file" ]; then
-          changed=$(find "$dir" -newer "$stamp_file" -print -quit)
+          # Merges remove parts while find walks; that is not an error.
+          changed=$(find "$dir" -ignore_readdir_race -newer "$stamp_file" -print -quit)
           if [ -z "$changed" ]; then
             synced=$((synced + 1))
             continue
