@@ -25,9 +25,10 @@ in {
     listenAddress = ":${toString ports.victoriametrics}";
     retentionPeriod = "100y";
     extraOptions = [
-      # One sample per series per scrape interval (black ships every 15 s),
-      # so a batch vmagent sends twice after a retry is stored once.
-      "-dedup.minScrapeInterval=15s"
+      # A batch vmagent sends twice after a retry carries the same
+      # timestamps and is stored once; distinct scrapes, however close,
+      # are kept.
+      "-dedup.minScrapeInterval=1ms"
       # A series black stops sending (a backend restart, an expired label)
       # ends after a minute instead of repeating its last value for the
       # default lookback; vmagent sends no stale markers (history-shipping.nix).

@@ -203,9 +203,10 @@ in {
           type = "file";
           include = ["/var/lib/docker/containers/*/*-json.log*"];
           read_from = "beginning";
-          # Rotated files before the current one, so a line split across a
-          # rotation is joined in order (docker_joined).
-          oldest_first = true;
+          # Files are read fairly, not oldest first: one busy container must
+          # not hold up the others until Docker rotates their output away. A
+          # line split exactly across a rotation, read while catching up, can
+          # therefore arrive as two events (docker_joined).
           # Let go of a rotated file after 10 minutes, so a file Docker
           # deleted does not keep its space on black's full disk.
           rotate_wait_secs = 600;
