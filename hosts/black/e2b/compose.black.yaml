@@ -11,6 +11,8 @@
 #   (hosts/black/client-data.nix has the budget).
 # - Data: the named volumes are bind mounts under /var/lib/client-data/e2b.
 # - ClickHouse: small-host settings (configs, at the end).
+# - Logs: every service logs to the journal instead of upstream's json-file,
+#   so the host's journal retention covers them (modules/log-retention.nix).
 x-db-urls:
   postgres: &postgres postgres://postgres:postgres@127.0.0.1:15432/postgres?sslmode=disable
   redis: &redis 127.0.0.1:16379
@@ -18,9 +20,11 @@ x-db-urls:
 
 services:
   preflight:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     command: ["/bin/sh", "-c", "exec nsenter -t 1 -m -u -i -n -p -- /usr/bin/env PATH=/usr/local/bin /usr/local/bin/bash -s < /opt/e2b/scripts/preflight.sh"]
 
   host-setup:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     command:
       - /bin/sh
       - -c
@@ -42,6 +46,7 @@ services:
         '
 
   fetch-artifacts:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     # Only the directories it writes, not the whole host root.
     volumes: !override
       - /var/lib/e2b:/host/var/lib/e2b
@@ -51,16 +56,19 @@ services:
       - /fc-busybox:/host/fc-busybox
 
   postgres:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     ports: !override ["127.0.0.1:15432:5432"]
     oom_score_adj: 1000
     mem_limit: 384m
     cpus: 0.5
   redis:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     ports: !override ["127.0.0.1:16379:6379"]
     oom_score_adj: 1000
     mem_limit: 128m
     cpus: 0.25
   clickhouse:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     ports: !override ["127.0.0.1:19000:9000", "127.0.0.1:18123:8123"]
     configs:
       - source: clickhouse-black
@@ -69,11 +77,13 @@ services:
     mem_limit: 768m
     cpus: 0.5
   vector:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     oom_score_adj: 1000
     mem_limit: 128m
     cpus: 0.25
 
   orchestrator:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     environment:
       REDIS_URL: *redis
       CLICKHOUSE_CONNECTION_STRING: *clickhouse
@@ -84,6 +94,7 @@ services:
     mem_limit: 1g
     cpus: 2
   api:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     environment:
       POSTGRES_CONNECTION_STRING: *postgres
       REDIS_URL: *redis
@@ -92,15 +103,18 @@ services:
     mem_limit: 512m
     cpus: 1
   client-proxy:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     environment:
       REDIS_URL: *redis
     oom_score_adj: 1000
     mem_limit: 256m
     cpus: 0.5
   base-template:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     mem_limit: 512m
     cpus: 1
   ready:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     depends_on: !override
       base-template:
         condition: service_completed_successfully
@@ -110,9 +124,26 @@ services:
     mem_limit: 32m
     cpus: 0.1
 
+  otel-collector:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
+  db-migrator:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
+  clickhouse-migrator:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
+  seed:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
+  api-secrets:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
+  smoke:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
+  host-teardown:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
+
   dashboard:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     profiles: [dashboard]
   dashboard-api:
+    logging: !override {driver: journald, options: {tag: "{{.Name}}"}}
     profiles: [dashboard]
 
 volumes:

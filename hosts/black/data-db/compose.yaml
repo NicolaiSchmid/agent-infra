@@ -13,10 +13,9 @@
 # the host (secrets/data-db-<name>-jwt.key, -admin.key) and in that one
 # Convex deployment's environment.
 x-logging: &logging
-  driver: json-file
+  driver: journald
   options:
-    max-size: "20m"
-    max-file: "5"
+    tag: "{{.Name}}"
 
 services:
   sqld:
