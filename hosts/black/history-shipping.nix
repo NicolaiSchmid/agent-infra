@@ -264,7 +264,8 @@ in {
             .source = "docker"
             m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
             id = string(m.id) ?? ""
-            .message = truncate(strip_whitespace(string(.log) ?? ""), 1500000)
+            # Only Docker's record terminator; the line itself stays as written.
+            .message = replace(string(.log) ?? "", r'\r?\n$', "")
             .timestamp = parse_timestamp(string(.dtime) ?? "", "%+") ?? now()
             del(.log)
             del(.dtime)
@@ -294,17 +295,24 @@ in {
             del(.convexTimestamp)
             .message = string(.identifier) ?? "function"
             if is_string(.error) { .message = .message + ": " + string!(.error) }
-            # VictoriaLogs takes events up to 2 MB (hosts/history/stores.nix):
-            # a bigger one keeps only what identifies it, and says so.
+          '';
+        };
+        # VictoriaLogs takes events up to 2 MB, measured as sent
+        # (hosts/history/stores.nix): a bigger one keeps what identifies it
+        # and the start of its message, and says so.
+        history_guard = {
+          type = "remap";
+          inputs = ["journald_shaped" "docker_shaped" "convex_shaped"];
+          source = ''
             if length(encode_json(.)) > 1500000 {
-              . = {
-                "host": .host, "source": .source, "stream": .stream,
-                "deployment": .deployment, "timestamp": .timestamp,
-                "kind": .kind, "udfType": .udfType, "identifier": .identifier,
-                "executionId": .executionId, "requestId": .requestId,
-                "message": truncate(.message, 10000),
-                "cut": "event over 1.5 MB; log lines, error and other fields dropped"
+              kept = {}
+              for_each(["host", "source", "stream", "timestamp", "output", "container_id", "compose_project", "compose_service", "_SYSTEMD_UNIT", "deployment", "kind", "udfType", "identifier", "executionId", "requestId"]) -> |_index, key| {
+                value = get(., [key]) ?? null
+                if value != null { kept = set!(kept, [key], value) }
               }
+              kept.message = truncate(to_string(.message) ?? "", 100000)
+              kept.cut = "event over 1.5 MB; message shortened, other fields dropped"
+              . = kept
             }
           '';
         };
@@ -312,7 +320,7 @@ in {
       sinks = {
         history = {
           type = "elasticsearch";
-          inputs = ["journald_shaped" "docker_shaped" "convex_shaped"];
+          inputs = ["history_guard"];
           endpoints = ["http://${history.host}:${toString history.victorialogs}/insert/elasticsearch/"];
           api_version = "v8";
           compression = "gzip";
