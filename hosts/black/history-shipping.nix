@@ -220,6 +220,9 @@ in {
             max_size = logsBufferBytes;
             when_full = "drop_newest";
           };
+          # Sources move on (the journal's checkpoint, the pollers' cursors)
+          # only once an event is in this sink's disk buffer.
+          acknowledgements.enabled = true;
         };
         metrics = {
           type = "prometheus_exporter";

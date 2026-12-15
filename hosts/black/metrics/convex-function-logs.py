@@ -35,6 +35,7 @@ BACKOFF_MAX_S = 60
 # Entries per request to Vector, so a catch-up after an outage never holds
 # a second copy of the whole backlog.
 SHIP_BATCH = 200
+BATCH_BYTES = 1024 * 1024
 # A response larger than this (a backlog after a long outage) is not decoded:
 # the poller skips to the head and says so, instead of running out of its
 # memory limit (metrics.nix) and restarting at the same cursor forever.
@@ -106,21 +107,33 @@ def post(vector: str, data: bytes) -> None:
         res.read()
 
 
+def batches(deployment: str, entries: list):
+    """Encoded batches of at most SHIP_BATCH entries and BATCH_BYTES, with
+    the identity of each batch's last entry."""
+    lines: list[bytes] = []
+    size = 0
+    last = ""
+    for entry in entries:
+        last = identity(entry)
+        entry["deployment"] = deployment
+        # Vector's HTTP source sets its own `timestamp`; the entry's own time
+        # travels under this name and becomes the log's time there.
+        entry["convexTimestamp"] = entry.pop("timestamp", None)
+        line = json.dumps(entry, separators=(",", ":"), ensure_ascii=False).encode() + b"\n"
+        if lines and (len(lines) >= SHIP_BATCH or size + len(line) > BATCH_BYTES):
+            yield b"".join(lines), len(lines), previous
+            lines, size = [], 0
+        lines.append(line)
+        size += len(line)
+        previous = last
+    if lines:
+        yield b"".join(lines), len(lines), last
+
+
 def ship(vector: str, deployment: str, entries: list, state: str, cursor: float) -> None:
     """Every batch until Vector takes it, recording the last entry after each,
     so an accepted batch is not sent again, not even after a restart."""
-    for start in range(0, len(entries), SHIP_BATCH):
-        batch = entries[start:start + SHIP_BATCH]
-        last = identity(batch[-1])
-        lines = []
-        for entry in batch:
-            entry["deployment"] = deployment
-            # Vector's HTTP source sets its own `timestamp`; the entry's own
-            # time travels under this name and becomes the log's time there.
-            entry["convexTimestamp"] = entry.pop("timestamp", None)
-            lines.append(json.dumps(entry, separators=(",", ":")))
-        data = ("\n".join(lines) + "\n").encode()
-        del lines
+    for data, count, last in batches(deployment, entries):
         backoff = 1
         while True:
             try:
@@ -130,7 +143,7 @@ def ship(vector: str, deployment: str, entries: list, state: str, cursor: float)
                 if 400 <= error.code < 500 and error.code not in (408, 429):
                     # Vector will never take this batch; skip it, say so, and
                     # keep the logs after it flowing.
-                    print(f"{deployment}: Vector rejected {len(batch)} entries ({error.code}); they are not shipped", file=sys.stderr, flush=True)
+                    print(f"{deployment}: Vector rejected {count} entries ({error.code}); they are not shipped", file=sys.stderr, flush=True)
                     break
                 print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
                 time.sleep(backoff)
