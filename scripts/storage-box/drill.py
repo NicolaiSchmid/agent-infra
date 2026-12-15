@@ -82,7 +82,8 @@ def main():
             sys.exit(1)
         print(f'removed restored copy {root}')
     # Only a drill that verified the restore and removed every copy gets a receipt.
-    receipt_path.write_text(json.dumps(dict(receipt, restored_copy_removed=True), indent=2))
+    with receipt_path.open('x') as out:
+        out.write(json.dumps(dict(receipt, restored_copy_removed=True), indent=2))
     print(f"{receipt['deployment']}: records, blob SHA256s, instance access and archived image verified in isolation")
 
 
@@ -194,22 +195,29 @@ def drill(root, cli, leftovers):
         raise
     finally:
         # Only resources created by this invocation; never global prune.
-        def absent(listing):
-            # A listing that succeeds and names nothing; any Docker error counts as left over.
-            check = subprocess.run(['docker', *listing], capture_output=True)
-            return check.returncode == 0 and not check.stdout.strip()
-        subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True)
-        if not absent(['ps', '-a', '-q', '--filter', f'name=^/{name}$']):
-            leftovers.append(f'container {name}')
-        subprocess.run(['docker', 'network', 'rm', network], capture_output=True)
-        if not absent(['network', 'ls', '-q', '--filter', f'name=^{network}$']):
-            leftovers.append(f'network {network}')
+        # Both count as left over until a listing confirms they are gone, even if
+        # a Docker command raises on the way.
+        pending = {f'container {name}': (['rm', '-f', '-v', name], ['ps', '-a', '-q', '--filter', f'name=^/{name}$']),
+                   f'network {network}': (['network', 'rm', network], ['network', 'ls', '-q', '--filter', f'name=^{network}$'])}
+        leftovers.extend(pending)
+        for label, (remove, listing) in pending.items():
+            try:
+                subprocess.run(['docker', *remove], capture_output=True)
+                check = subprocess.run(['docker', *listing], capture_output=True)
+                if check.returncode == 0 and not check.stdout.strip():
+                    leftovers.remove(label)
+            except Exception:
+                pass
         # The backend wrote the restored database as its own user; remove it with
         # the same image so the directory can be deleted without root. Whether
         # anything is left is checked once the whole directory is removed.
-        subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
-                        '--mount', f'type=bind,source={work / "data"},target=/data',
-                        image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
+        try:
+            subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
+                            '--mount', f'type=bind,source={work / "data"},target=/data',
+                            image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
+        except Exception:
+            pass
+
 
 if __name__ == '__main__':
     main()
