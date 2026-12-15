@@ -111,6 +111,25 @@
       stamp_file=/var/lib/history-backup/victorialogs-last
       started=$(mktemp /var/lib/history-backup/.started.XXXXXX)
       synced=0
+      # Generations other than the current one, for days whose switch was
+      # not followed by a cleanup.
+      pending=/var/lib/history-backup/victorialogs-prune
+      touch "$pending"
+      prune() {
+        # Never without the generation to keep.
+        [ -n "$2" ] || { echo "prune $1: no current generation" >&2; exit 1; }
+        gens=$(rclone lsf --dirs-only "${remote}/victorialogs/partitions/$1/")
+        for other in $gens; do
+          [ "''${other%/}" = "$2" ] || rclone purge "${remote}/victorialogs/partitions/$1/''${other%/}"
+        done
+        grep -vx "$1" "$pending" > "$pending.tmp" || true
+        mv "$pending.tmp" "$pending"
+      }
+      while read -r day; do
+        [ -n "$day" ] || continue
+        current=$(rclone cat "${remote}/victorialogs/complete/$day")
+        prune "$day" "$current"
+      done < <(sort -u "$pending")
       # Assignments, so a failing find fails the run (errexit) before the
       # watermark moves.
       days=$(find "$partitions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
@@ -144,12 +163,11 @@
         else
           rclone copy "$snapshot" "${remote}/victorialogs/partitions/$day/$gen"
         fi
+        # Noted before the switch, cleared after the cleanup, so a run cut
+        # short in between is cleaned up by the next one.
+        echo "$day" >> "$pending"
         printf '%s' "$gen" | rclone rcat "${remote}/victorialogs/complete/$day"
-        # Older generations, and ones a cut-short run left behind.
-        gens=$(rclone lsf --dirs-only "${remote}/victorialogs/partitions/$day/")
-        for other in $gens; do
-          [ "''${other%/}" = "$gen" ] || rclone purge "${remote}/victorialogs/partitions/$day/''${other%/}"
-        done
+        prune "$day" "$gen"
         release
         synced=$((synced + 1))
       done

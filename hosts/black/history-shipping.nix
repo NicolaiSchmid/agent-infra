@@ -144,11 +144,12 @@
         mv "$state/logged.tmp" "$state/logged"
       fi
 
-      # Vector loads the table at start and on reload; until a reload
-      # succeeds, every run tries again.
+      # Vector loads the table when it starts (a reload by signal cannot
+      # be confirmed), and its start records what it loaded (--starting):
+      # until a start succeeds with this table, every run tries again.
+      # Restarting is safe: every source resumes from its position.
       if ! cmp -s ${containersCsv} "$dir/loaded.csv"; then
-        systemctl try-reload-or-restart vector.service
-        cp ${containersCsv} "$dir/loaded.csv"
+        systemctl try-restart vector.service
       fi
     '';
   };
