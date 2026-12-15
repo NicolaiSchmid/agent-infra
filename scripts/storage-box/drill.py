@@ -79,6 +79,9 @@ def main():
         receipt = drill(root, a.cli, leftovers)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+        # Cleanup is done: a SIGTERM that arrived during it now ends the drill
+        # before any receipt is written.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
         if root.exists():
             leftovers.append(f'directory {root}')
         if leftovers:
@@ -202,7 +205,8 @@ def drill(root, cli, leftovers):
         raise
     finally:
         # Only resources created by this invocation; never global prune. A
-        # SIGTERM waits until cleanup and its checks are done.
+        # SIGTERM waits until cleanup is done (unblocked in main); every Docker
+        # call is time-limited so a hung daemon cannot hold the cleanup.
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         helper = name + '-cleanup'
         pending = {f'container {c}': (['rm', '-f', '-v', c], ['ps', '-a', '-q', '--filter', f'name=^/{c}$'])
@@ -214,19 +218,19 @@ def drill(root, cli, leftovers):
         # without root. Whether files are left is checked once the whole
         # directory is removed.
         try:
-            subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True)
+            subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True, timeout=120)
             subprocess.run(['docker', 'run', '--rm', '--name', helper, '--network', 'none',
                             '--entrypoint', '/bin/sh',
                             '--mount', f'type=bind,source={work / "data"},target=/data',
-                            image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
+                            image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True, timeout=120)
         except Exception:
             pass
         # Every Docker resource counts as left over until a listing confirms it
         # is gone, even if a Docker command raises on the way.
         for label, (remove, listing) in pending.items():
             try:
-                subprocess.run(['docker', *remove], capture_output=True)
-                check = subprocess.run(['docker', *listing], capture_output=True)
+                subprocess.run(['docker', *remove], capture_output=True, timeout=120)
+                check = subprocess.run(['docker', *listing], capture_output=True, timeout=120)
                 if check.returncode == 0 and not check.stdout.strip():
                     leftovers.remove(label)
             except Exception:
