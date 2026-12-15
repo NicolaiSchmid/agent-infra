@@ -8,9 +8,11 @@
 #   victoriametrics/latest, incremental (only changed parts upload). On
 #   Sundays also a server-side copy into victoriametrics/weekly/<ISO week>;
 #   the eight newest weekly copies are kept.
-# - VictoriaLogs: one snapshot per day partition, synced with rclone into
-#   victorialogs/partitions/<YYYYMMDD>, newest first, every partition that
-#   changed since the last good run (late logs land in old ones).
+# - VictoriaLogs: one snapshot per day partition, uploaded with rclone as
+#   a new generation victorialogs/partitions/<YYYYMMDD>/<gen>, named by
+#   victorialogs/complete/<YYYYMMDD> once whole; newest first, every
+#   partition that changed since the last good run (late logs land in old
+#   ones).
 # - Deleted blobs stay recoverable for 14 days (container soft delete).
 # - Each run records its finish in VictoriaMetrics as
 #   history_backup_last_success_timestamp_seconds{store=...}.
@@ -117,23 +119,28 @@
             continue
           fi
         fi
-        # While a partition's backup is being replaced it is not complete:
-        # its marker goes first and comes back only after the whole sync, so
-        # a restore never takes a half-updated partition (it is retried the
-        # next night).
+        # Each upload is a new generation under partitions/<day>/<gen>;
+        # complete/<day> names the generation to restore and moves to the new
+        # one only after it is whole, so the previous one stays restorable
+        # until then. Files the previous generation already has are copied
+        # inside Azure (--copy-dest), not uploaded again.
+        old_gen=
         if printf '%s\n' "$complete" | grep -qx "$day"; then
-          rclone deletefile "${remote}/victorialogs/complete/$day"
+          old_gen=$(rclone cat "${remote}/victorialogs/complete/$day")
         fi
+        gen=$(date -u +%Y%m%dT%H%M%SZ)
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
-        # Two steps, so an interrupted run never leaves a backup whose
-        # parts.json names parts that are not there: first every new part
-        # (the previous parts.json and its parts stay), then the metadata,
-        # and only then deletions of parts the partition no longer has.
-        rclone copy --exclude '**/parts.json' "$snapshot" "${remote}/victorialogs/partitions/$day"
-        rclone sync --delete-after "$snapshot" "${remote}/victorialogs/partitions/$day"
-        # Restores take only partitions with this marker: a first upload cut
-        # short has none.
-        rclone touch "${remote}/victorialogs/complete/$day"
+        if [ -n "$old_gen" ]; then
+          rclone copy --copy-dest "${remote}/victorialogs/partitions/$day/$old_gen" "$snapshot" "${remote}/victorialogs/partitions/$day/$gen"
+        else
+          rclone copy "$snapshot" "${remote}/victorialogs/partitions/$day/$gen"
+        fi
+        printf '%s' "$gen" | rclone rcat "${remote}/victorialogs/complete/$day"
+        # Older generations, and ones a cut-short run left behind.
+        gens=$(rclone lsf --dirs-only "${remote}/victorialogs/partitions/$day/")
+        for other in $gens; do
+          [ "''${other%/}" = "$gen" ] || rclone purge "${remote}/victorialogs/partitions/$day/''${other%/}"
+        done
         release
         synced=$((synced + 1))
       done

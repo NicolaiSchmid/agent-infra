@@ -171,7 +171,7 @@ managed identity:
 | Store | When (UTC) | Where in the container |
 |---|---|---|
 | VictoriaMetrics | 02:30 | `victoriametrics/latest` (incremental), Sundays also `victoriametrics/weekly/<ISO week>` (8 kept) |
-| VictoriaLogs | 03:30 | `victorialogs/partitions/<YYYYMMDD>`, newest first, each day partition that changed since the last good run |
+| VictoriaLogs | 03:30 | `victorialogs/partitions/<YYYYMMDD>/<generation>`, named by `victorialogs/complete/<YYYYMMDD>`; newest first, each day partition that changed since the last good run |
 
 Deleted blobs stay recoverable for 14 days. Check:
 
@@ -220,13 +220,13 @@ existing one:
 ```bash
 set -euo pipefail
 export RCLONE_AZUREBLOB_ACCOUNT=modushistorybackup RCLONE_AZUREBLOB_ENV_AUTH=true RCLONE_CONFIG=/dev/null
-# Only partitions whose last upload completed (one being replaced when a
-# run was cut short has no marker until the next night's run).
+# complete/<day> names the generation of that day to restore.
 days=$(rclone lsf :azureblob:history-backups/victorialogs/complete/)
 [ -n "$days" ] || { echo "no partitions in the backup"; exit 1; }
-systemctl stop victorialogs
+systemctl stop victorialogs || true
 for day in $days; do   # or only the days to repair
-  rclone sync ":azureblob:history-backups/victorialogs/partitions/$day" "/var/lib/private/victorialogs/partitions/$day"
+  gen=$(rclone cat ":azureblob:history-backups/victorialogs/complete/$day")
+  rclone sync ":azureblob:history-backups/victorialogs/partitions/$day/$gen" "/var/lib/private/victorialogs/partitions/$day"
 done
 chown -R root:root /var/lib/private/victorialogs
 ```
