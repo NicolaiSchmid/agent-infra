@@ -4,9 +4,11 @@ Long-polls the backend's /api/stream_function_logs on loopback, the
 endpoint `npx convex logs` reads, and posts every entry as one JSON line to
 Vector's local HTTP source, which ships it to the history host's
 VictoriaLogs. The cursor moves on only after Vector accepted the batch, and
-is kept in the state directory, so a restart resumes where it stopped.
-Convex keeps these entries in memory only (MAX_UDF_EXECUTION per backend),
-so an outage longer than that ring loses the oldest.
+is kept in the state directory, so a restart resumes where it stopped. The
+very first start begins at the current head, like `npx convex logs`, not
+with the backend's whole in-memory ring, which would not fit this service's
+memory limit. Convex keeps these entries in memory only (MAX_UDF_EXECUTION
+per backend), so an outage longer than that ring loses the oldest.
 
 The admin key comes from systemd's credential directory (LoadCredential) and
 is only ever sent to the backend on 127.0.0.1. It is never logged.
@@ -27,6 +29,9 @@ CLIENT = "npm-cli-1.32.0"
 # The backend answers within 60 s when nothing happens.
 POLL_TIMEOUT_S = 90
 BACKOFF_MAX_S = 60
+# Entries per request to Vector, so a catch-up after an outage never holds
+# a second copy of the whole backlog.
+SHIP_BATCH = 200
 
 
 def read_key() -> str:
@@ -35,12 +40,12 @@ def read_key() -> str:
         return f.read().strip()
 
 
-def load_cursor(path: str) -> float:
+def load_cursor(path: str) -> float | None:
     try:
         with open(path, encoding="utf-8") as f:
-            return float(f.read().strip() or 0)
+            return float(f.read().strip())
     except FileNotFoundError:
-        return 0.0
+        return None
 
 
 def save_cursor(path: str, cursor: float) -> None:
@@ -61,17 +66,19 @@ def poll(backend: str, key: str, cursor: float) -> tuple[list, float]:
 
 
 def ship(vector: str, deployment: str, entries: list) -> None:
-    lines = []
-    for entry in entries:
-        entry["deployment"] = deployment
-        # Vector's HTTP source sets its own `timestamp`; the entry's own time
-        # travels under this name and becomes the log's time there.
-        entry["convexTimestamp"] = entry.pop("timestamp", None)
-        lines.append(json.dumps(entry, separators=(",", ":")))
-    data = ("\n".join(lines) + "\n").encode()
-    req = urllib.request.Request(vector, data=data, method="POST", headers={"Content-Type": "application/x-ndjson"})
-    with urllib.request.urlopen(req, timeout=30) as res:
-        res.read()
+    for start in range(0, len(entries), SHIP_BATCH):
+        lines = []
+        for entry in entries[start:start + SHIP_BATCH]:
+            entry["deployment"] = deployment
+            # Vector's HTTP source sets its own `timestamp`; the entry's own
+            # time travels under this name and becomes the log's time there.
+            entry["convexTimestamp"] = entry.pop("timestamp", None)
+            lines.append(json.dumps(entry, separators=(",", ":")))
+        data = ("\n".join(lines) + "\n").encode()
+        del lines
+        req = urllib.request.Request(vector, data=data, method="POST", headers={"Content-Type": "application/x-ndjson"})
+        with urllib.request.urlopen(req, timeout=30) as res:
+            res.read()
 
 
 def main() -> None:
@@ -82,12 +89,19 @@ def main() -> None:
     backoff = 1
     while True:
         try:
+            if cursor is None:
+                # First start: the head, in the backend's milliseconds.
+                save_cursor(state, time.time() * 1000)
+                cursor = load_cursor(state)
             entries, new_cursor = poll(backend, key, cursor)
             if entries:
                 ship(vector, deployment, entries)
+            del entries
             if new_cursor != cursor:
+                # Moved on only once it is on disk: a failed write retries the
+                # same batch (Vector may get it twice), never skips it.
+                save_cursor(state, new_cursor)
                 cursor = new_cursor
-                save_cursor(state, cursor)
             backoff = 1
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
             # The reason only: an HTTPError's URL holds no secret, but its

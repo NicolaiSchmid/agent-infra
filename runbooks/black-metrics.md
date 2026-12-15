@@ -136,7 +136,7 @@ scraped, 64 ms per backend scrape, nothing refused. So the collector gets
 allowance: above 576 MiB it refuses a scrape rather than grow), the
 network sidecar 64m, nginx 32m, `metrics.slice` 1280M hard with no swap and
 75% of one CPU, shared with the history shippers (vmagent 160M, Vector
-192M, the two function log pollers 48M each). At the expected size the collector should sit near 250 to
+192M, the two function log pollers 96M each). At the expected size the collector should sit near 250 to
 300 MiB. All three are the first to go in a host-wide OOM.
 
 ## History

@@ -15,7 +15,7 @@
 #   the collector cannot add to the Convex backends' memory pressure. Shared
 #   with the history shippers (history-shipping.nix). Each part has its own
 #   limit (collector 896m, network sidecar 64m, nginx 32m, vmagent 160M,
-#   Vector 192M, two log pollers 48M each); measured use is far below their
+#   Vector 192M, two log pollers 96M each); measured use is far below their
 #   sum, so the slice sits under it. Sizing: runbooks/black-metrics.md,
 #   "Series count and resources".
 # - Port 13302: the network sidecar in the host's namespace

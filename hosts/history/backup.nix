@@ -81,13 +81,17 @@
       # Every partition, every night: late logs (Vector's buffer after an
       # outage) land in old partitions, and rclone compares size and
       # modification time, so an unchanged partition costs one listing.
+      synced=0
       for dir in "$partitions"/*/; do
         [ -d "$dir" ] || continue
         day=$(basename "$dir")
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
         rclone sync "$snapshot" "${remote}/victorialogs/partitions/$day"
         release
+        synced=$((synced + 1))
       done
+      # An empty store is not a backup: the freshness check must see it.
+      [ "$synced" -gt 0 ] || { echo "no log partitions to back up" >&2; exit 1; }
       ${stamp "victorialogs"}
     '';
   };
