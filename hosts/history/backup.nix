@@ -5,8 +5,9 @@
 # keys and only the VM's subnet, so there is no backup secret on the host.
 #
 # - VictoriaMetrics: vmbackup from an instant snapshot into
-#   victoriametrics/latest, incremental (only changed parts upload). On
-#   Sundays also a server-side copy into victoriametrics/weekly/<ISO week>;
+#   victoriametrics/latest, incremental (only changed parts upload). Once
+#   a week (the week's first good run, normally Sunday's) also a
+#   server-side copy into victoriametrics/weekly/<ISO week>;
 #   the eight newest weekly copies are kept.
 # - VictoriaLogs: one snapshot per day partition, uploaded with rclone as
 #   a new generation victorialogs/partitions/<YYYYMMDD>/<gen>, named by
@@ -50,8 +51,16 @@
         -storageDataPath=/var/lib/private/victoriametrics \
         -snapshot.createURL=${vmUrl}/snapshot/create \
         -dst=azblob://${ports.backupContainer}/victoriametrics/latest
-      if [ "$(date +%u)" = 7 ]; then
-        week=$(date +%G-W%V)
+      # One weekly copy per ISO week, made by the first good run of the week
+      # (normally Sunday's; a run missed then is caught up on any later day).
+      week=$(date +%G-W%V)
+      weeks=$(rclone lsf --dirs-only ${remote}/victoriametrics/weekly/)
+      have_week=
+      if grep -qx "$week/" <<<"$weeks"; then
+        listing=$(rclone lsf "${remote}/victoriametrics/weekly/$week/")
+        if grep -qx backup_complete.ignore <<<"$listing"; then have_week=1; fi
+      fi
+      if [ -z "$have_week" ]; then
         vmbackup \
           -storageDataPath=/var/lib/private/victoriametrics \
           -snapshot.createURL=${vmUrl}/snapshot/create \
@@ -59,7 +68,7 @@
           -dst="azblob://${ports.backupContainer}/victoriametrics/weekly/$week"
         # Keep the eight newest complete copies (vmbackup writes
         # backup_complete.ignore last); an incomplete one from an earlier
-        # interrupted Sunday does not count and is removed.
+        # interrupted run does not count and is removed.
         weeks=$(rclone lsf --dirs-only ${remote}/victoriametrics/weekly/)
         kept=0
         for old in $(printf '%s\n' "$weeks" | sort -r); do
@@ -67,7 +76,7 @@
           # An assignment: a failed listing stops the run (errexit) before
           # anything is purged.
           listing=$(rclone lsf "$prefix/")
-          if printf '%s\n' "$listing" | grep -qx backup_complete.ignore; then
+          if grep -qx backup_complete.ignore <<<"$listing"; then
             kept=$((kept + 1))
             [ "$kept" -le 8 ] && continue
           fi
@@ -111,7 +120,7 @@
       complete=$(rclone lsf ${remote}/victorialogs/complete/)
       for day in $days; do
         dir="$partitions/$day"
-        if [ -e "$stamp_file" ] && printf '%s\n' "$complete" | grep -qx "$day"; then
+        if [ -e "$stamp_file" ] && grep -qx "$day" <<<"$complete"; then
           # Merges remove parts while find walks; that is not an error.
           changed=$(find "$dir" -ignore_readdir_race -newer "$stamp_file" -print -quit)
           if [ -z "$changed" ]; then
@@ -125,7 +134,7 @@
         # until then. Files the previous generation already has are copied
         # inside Azure (--copy-dest), not uploaded again.
         old_gen=
-        if printf '%s\n' "$complete" | grep -qx "$day"; then
+        if grep -qx "$day" <<<"$complete"; then
           old_gen=$(rclone cat "${remote}/victorialogs/complete/$day")
         fi
         gen=$(date -u +%Y%m%dT%H%M%SZ)
