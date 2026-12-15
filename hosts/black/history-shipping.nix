@@ -247,8 +247,12 @@ in {
         docker_joined = {
           type = "reduce";
           inputs = ["docker_parsed"];
-          group_by = ["file"];
+          group_by = ["file" "output"];
           merge_strategies.log = "concat_raw";
+          # 64 fragments of 16 KiB: a line never grows past 1 MiB here, well
+          # under VictoriaLogs' 2 MB (a longer one continues in the next
+          # event).
+          max_events = 64;
           ends_when = "ends_with(to_string(.log) ?? \"\\n\", \"\\n\")";
           expire_after_ms = 5000;
         };
@@ -260,7 +264,7 @@ in {
             .source = "docker"
             m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
             id = string(m.id) ?? ""
-            .message = strip_whitespace(string(.log) ?? "")
+            .message = truncate(strip_whitespace(string(.log) ?? ""), 1500000)
             .timestamp = parse_timestamp(string(.dtime) ?? "", "%+") ?? now()
             del(.log)
             del(.dtime)
