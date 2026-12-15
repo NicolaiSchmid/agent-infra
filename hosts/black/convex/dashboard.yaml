@@ -19,8 +19,8 @@ services:
     stop_grace_period: 10s
     stop_signal: SIGINT
     logging:
-      driver: json-file
-      options: {max-size: "20m", max-file: "5"}
+      driver: journald
+      options: {tag: "{{.Name}}"}
     environment:
       # The editor from the image instead of a CDN.
       NEXT_PUBLIC_LOAD_MONACO_INTERNALLY: "true"
@@ -50,8 +50,8 @@ services:
     cpus: 0.25
     stop_grace_period: 5s
     logging:
-      driver: json-file
-      options: {max-size: "20m", max-file: "5"}
+      driver: journald
+      options: {tag: "{{.Name}}"}
     environment:
       PORTAL_CONFIG: /app/config.json
       PORTAL_STATE_DIR: /state
@@ -77,8 +77,8 @@ services:
     mem_limit: 128m
     cpus: 0.25
     logging:
-      driver: json-file
-      options: {max-size: "20m", max-file: "5"}
+      driver: journald
+      options: {tag: "{{.Name}}"}
     environment:
       TS_HOSTNAME: convex
       TS_STATE_DIR: /var/lib/tailscale

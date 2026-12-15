@@ -23,8 +23,8 @@ services:
     mem_limit: 256m
     cpus: 1
     logging:
-      driver: json-file
-      options: {max-size: "20m", max-file: "5"}
+      driver: journald
+      options: {tag: "{{.Name}}"}
     ports:
       # Public: each Convex deployment's two origins (and custom domains).
       - "80:80"
