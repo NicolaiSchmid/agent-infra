@@ -112,22 +112,22 @@ def batches(deployment: str, entries: list):
     the identity of each batch's last entry."""
     lines: list[bytes] = []
     size = 0
-    last = ""
+    tail = ""
     for entry in entries:
-        last = identity(entry)
+        key = identity(entry)
         entry["deployment"] = deployment
         # Vector's HTTP source sets its own `timestamp`; the entry's own time
         # travels under this name and becomes the log's time there.
         entry["convexTimestamp"] = entry.pop("timestamp", None)
         line = json.dumps(entry, separators=(",", ":"), ensure_ascii=False).encode() + b"\n"
         if lines and (len(lines) >= SHIP_BATCH or size + len(line) > BATCH_BYTES):
-            yield b"".join(lines), len(lines), previous
+            yield b"".join(lines), len(lines), tail
             lines, size = [], 0
         lines.append(line)
         size += len(line)
-        previous = last
+        tail = key
     if lines:
-        yield b"".join(lines), len(lines), last
+        yield b"".join(lines), len(lines), tail
 
 
 def ship(vector: str, deployment: str, entries: list, state: str, cursor: float) -> None:

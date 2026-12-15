@@ -164,7 +164,11 @@ in {
         journald_shaped = {
           type = "remap";
           inputs = ["journald"];
+          # Containers on Docker's journald driver (messages/compose.yaml)
+          # come through the docker source already.
+          drop_on_abort = true;
           source = ''
+            if exists(.CONTAINER_NAME) { abort }
             .host = "black"
             .source = "journald"
             .stream = .SYSLOG_IDENTIFIER || ._SYSTEMD_UNIT || "kernel"
