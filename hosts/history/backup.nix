@@ -131,6 +131,7 @@
         [ -n "$day" ] || continue
         if grep -qx "$day" <<<"$complete"; then
           current=$(rclone cat "${remote}/victorialogs/complete/$day")
+          [[ "$current" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "$day: bad generation marker" >&2; exit 1; }
           prune "$day" "$current"
         else
           # Cut short before its first switch: no generation to keep yet. It
@@ -163,6 +164,7 @@
         old_gen=
         if grep -qx "$day" <<<"$complete"; then
           old_gen=$(rclone cat "${remote}/victorialogs/complete/$day")
+          [[ "$old_gen" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || old_gen=
         fi
         gen=$(date -u +%Y%m%dT%H%M%SZ)
         taken=$(date +%s)
