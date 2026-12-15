@@ -144,6 +144,9 @@ in {
           # First start: from now, not the 1.5 GB already in the journal.
           # After that the checkpoint in data_dir resumes.
           since_now = true;
+          # Across reboots from the checkpoint, so a crash's last lines
+          # still ship.
+          current_boot_only = false;
         };
         docker = {
           type = "docker_logs";
