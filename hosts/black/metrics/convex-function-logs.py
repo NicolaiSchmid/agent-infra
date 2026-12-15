@@ -4,9 +4,9 @@ Long-polls the backend's /api/stream_function_logs on loopback, the
 endpoint `npx convex logs` reads, and posts every entry as one JSON line to
 Vector's local HTTP source, which ships it to the history host's
 VictoriaLogs. The cursor moves on only after Vector accepted the batch, and
-is kept in the state directory with the number of entries of the current
-poll Vector already accepted, so neither a refused batch nor a restart sends
-an accepted entry again. The
+is kept in the state directory with the last entry of the current poll
+Vector accepted, so neither a refused batch nor a restart sends an accepted
+entry again. The
 very first start begins at the current head, like `npx convex logs`, not
 with the backend's whole in-memory ring, and a backlog larger than
 MAX_RESPONSE_BYTES is skipped with a message in the journal: either would
@@ -53,21 +53,37 @@ def read_key() -> str:
         return f.read().strip()
 
 
-def load_state(path: str) -> tuple[float, int] | None:
-    """The cursor, and how many entries of the poll from it Vector already has."""
+def load_state(path: str) -> tuple[float, str] | None:
+    """The cursor, and the last entry of the poll from it that Vector has."""
     try:
         with open(path, encoding="utf-8") as f:
             fields = f.read().split()
     except FileNotFoundError:
         return None
-    return float(fields[0]), int(fields[1]) if len(fields) > 1 else 0
+    return float(fields[0]), fields[1] if len(fields) > 1 else ""
 
 
-def save_state(path: str, cursor: float, shipped: int = 0) -> None:
+def save_state(path: str, cursor: float, last: str = "") -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(f"{cursor!r} {shipped}")
+        f.write(f"{cursor!r} {last}")
     os.replace(tmp, path)
+
+
+def identity(entry: dict) -> str:
+    """One entry, as stable as Convex makes it: kind, execution and time."""
+    return f"{entry.get('kind')}|{entry.get('executionId')}|{entry.get('timestamp')!r}".replace(" ", "_")
+
+
+def unshipped(entries: list, last: str) -> list:
+    """The entries after the one Vector last took. If that one is gone (the
+    backend restarted or its ring moved on), all of them: a duplicate is
+    better than a gap."""
+    if last:
+        for i, entry in enumerate(entries):
+            if identity(entry) == last:
+                return entries[i + 1:]
+    return entries
 
 
 def poll(backend: str, key: str, cursor: float) -> tuple[list, float]:
@@ -90,11 +106,12 @@ def post(vector: str, data: bytes) -> None:
         res.read()
 
 
-def ship(vector: str, deployment: str, entries: list, state: str, cursor: float, shipped: int) -> None:
-    """Every batch until Vector takes it, recording progress after each, so an
-    accepted batch is never sent again, not even after a restart."""
-    for start in range(shipped, len(entries), SHIP_BATCH):
+def ship(vector: str, deployment: str, entries: list, state: str, cursor: float) -> None:
+    """Every batch until Vector takes it, recording the last entry after each,
+    so an accepted batch is not sent again, not even after a restart."""
+    for start in range(0, len(entries), SHIP_BATCH):
         batch = entries[start:start + SHIP_BATCH]
+        last = identity(batch[-1])
         lines = []
         for entry in batch:
             entry["deployment"] = deployment
@@ -113,7 +130,7 @@ def ship(vector: str, deployment: str, entries: list, state: str, cursor: float,
                 print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
                 time.sleep(backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX_S)
-        save_state(state, cursor, start + len(batch))
+        save_state(state, cursor, last)
 
 
 def failure(error: Exception) -> str:
@@ -121,13 +138,13 @@ def failure(error: Exception) -> str:
     return str(getattr(error, "code", None) or type(error).__name__)
 
 
-def step(backend: str, key: str, vector: str, deployment: str, state: str, cursor: float, shipped: int) -> float:
-    """One poll and its delivery; returns the cursor now on disk. A poll from
-    the same cursor returns the same entries in the same order, so after a
-    restart the ones already shipped are skipped by count."""
+def step(backend: str, key: str, vector: str, deployment: str, state: str, cursor: float, last: str) -> float:
+    """One poll and its delivery; returns the cursor now on disk."""
     entries, new_cursor = poll(backend, key, cursor)
-    if len(entries) > shipped:
-        ship(vector, deployment, entries, state, cursor, shipped)
+    pending = unshipped(entries, last)
+    del entries
+    if pending:
+        ship(vector, deployment, pending, state, cursor)
     if new_cursor != cursor:
         save_state(state, new_cursor)
     return new_cursor
@@ -140,17 +157,17 @@ def main() -> None:
     saved = load_state(state)
     if saved is None:
         # First start: the head, in the backend's milliseconds.
-        saved = (time.time() * 1000, 0)
+        saved = (time.time() * 1000, "")
         save_state(state, saved[0])
-    cursor, shipped = saved
+    cursor, last = saved
     backoff = 1
     while True:
         try:
-            new_cursor = step(backend, key, vector, deployment, state, cursor, shipped)
+            new_cursor = step(backend, key, vector, deployment, state, cursor, last)
             if new_cursor != cursor:
-                cursor, shipped = new_cursor, 0
+                cursor, last = new_cursor, ""
             else:
-                shipped = (load_state(state) or (cursor, 0))[1]
+                last = (load_state(state) or (cursor, ""))[1]
             backoff = 1
         except BacklogTooLarge:
             head = time.time() * 1000
@@ -161,7 +178,7 @@ def main() -> None:
                 flush=True,
             )
             save_state(state, head)
-            cursor, shipped = head, 0
+            cursor, last = head, ""
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
