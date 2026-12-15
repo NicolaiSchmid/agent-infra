@@ -20,8 +20,14 @@
     june-dev = {
       cloudPort = 13210;
       sitePort = 13211;
-      memory = "768m";
+      # 4G in its own slice since 2026-12-16: at 768m inside client-data a
+      # `convex deploy` of June main OOM-killed the backend twice
+      # (2026-12-15), so dev ran old code. Its own slice keeps a dev deploy
+      # from starving the gateway and E2B containers that share client-data.
+      memory = "4G";
       cpus = "1";
+      pids = 256;
+      slice = "junedev";
     };
     june-prod = {
       cloudPort = 13220;
