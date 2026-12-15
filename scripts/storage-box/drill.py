@@ -50,6 +50,8 @@ def main():
         p.error('--receipt must be outside the archive directory, which the drill deletes')
     if receipt_path.exists():
         p.error(f'{receipt_path} exists; each drill writes a new receipt')
+    if not (receipt_path.parent.is_dir() and os.access(receipt_path.parent, os.W_OK)):
+        p.error(f'{receipt_path.parent} is not a writable directory for the receipt')
     # Refuse anything that is not exactly an extracted Convex archive before
     # deleting it: its three files, plus at most the age payload. A leftover
     # exercise-* directory means an interrupted drill whose container may still
@@ -78,7 +80,9 @@ def main():
             leftovers.append(f'directory {root}')
         if leftovers:
             print('restored copy not fully removed, no receipt written; delete by hand: '
-                  + ', '.join(leftovers), file=sys.stderr)
+                  + ', '.join(leftovers)
+                  + " (every drill's resources: docker ps -a / docker network ls --filter name=product-restore-)",
+                  file=sys.stderr)
             sys.exit(1)
         print(f'removed restored copy {root}')
     # Only a drill that verified the restore and removed every copy gets a receipt.
