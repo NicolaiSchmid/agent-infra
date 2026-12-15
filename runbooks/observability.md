@@ -47,7 +47,8 @@ twice. Count `executionId` values (`count_uniq`), not lines.
 
 One gap: Vector reads container output from Docker as it happens and keeps
 no position, so output written while Vector itself is down (a switch, a
-restart) is not shipped. Docker still keeps it on black (5 files of 20 MB
+restart) is not shipped. The messages containers log to the journal and
+are read from there, so they have no such gap. Docker still keeps it on black (5 files of 20 MB
 per container): `docker logs --since <time> <container>`. The journal and
 function logs resume from their positions.
 

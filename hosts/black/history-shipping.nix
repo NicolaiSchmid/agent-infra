@@ -151,6 +151,8 @@ in {
         docker = {
           type = "docker_logs";
           docker_host = "unix:///run/docker.sock";
+          # On the journald driver; shipped from the journal (below).
+          exclude_containers = ["messages-"];
         };
         convex = {
           type = "http_server";
@@ -165,13 +167,18 @@ in {
           type = "remap";
           inputs = ["journald"];
           # Containers on Docker's journald driver (messages/compose.yaml)
-          # come through the docker source already.
-          drop_on_abort = true;
+          # come from the journal, which keeps a position across Vector
+          # restarts; the docker source leaves them out. They look like any
+          # other container's output.
           source = ''
-            if exists(.CONTAINER_NAME) { abort }
             .host = "black"
-            .source = "journald"
-            .stream = .SYSLOG_IDENTIFIER || ._SYSTEMD_UNIT || "kernel"
+            if exists(.CONTAINER_NAME) {
+              .source = "docker"
+              .stream = .CONTAINER_NAME
+            } else {
+              .source = "journald"
+              .stream = .SYSLOG_IDENTIFIER || ._SYSTEMD_UNIT || "kernel"
+            }
           '';
         };
         docker_shaped = {

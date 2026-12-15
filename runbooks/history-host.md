@@ -181,8 +181,9 @@ ends with root owning the store and starts it again.
 
 VictoriaMetrics (from `latest`, or a weekly copy):
 
-```sh
+```bash
 ssh root@history
+set -euo pipefail   # a failed restore must not start an empty store
 systemctl stop victoriametrics
 export AZURE_STORAGE_ACCOUNT_NAME=modushistorybackup AZURE_USE_DEFAULT_CREDENTIAL=true
 vmrestore -src=azblob://history-backups/victoriametrics/latest \
