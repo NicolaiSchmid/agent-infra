@@ -121,23 +121,34 @@ Nicolai's steps, in order. Nothing here has been applied.
      'umask 077; cat > /run/ts-key; tailscale up --auth-key=file:/run/ts-key --ssh --hostname=history --advertise-tags=tag:history; rm /run/ts-key'
    ```
 
-7. **Close SSH.** Set `install_ssh_source_cidrs = []` in the stack's
+7. **Open the stores.** They start only once the data disk carries the
+   ready marker, so an empty or half-restored disk never takes writes or
+   overwrites a backup. On a first install (an empty disk):
+
+   ```sh
+   ssh -i ~/.ssh/agent/black_admin root@<public_ip> \
+     'touch /var/lib/private/.history-ready && systemctl start victoriametrics victorialogs vmauth-query'
+   ```
+
+   On a replacement VM with the existing data disk the marker is already
+   there. After a restore onto a new disk: "Restore" below.
+8. **Close SSH.** Set `install_ssh_source_cidrs = []` in the stack's
    variables and apply again. From now on the host is reached only over the
    tailnet (`ssh root@history`).
-8. **Switch black** to the same agent-infra revision, which starts the
+9. **Switch black** to the same agent-infra revision, which starts the
    shippers (`runbooks/black-metrics.md`, "Deploy"):
 
    ```sh
    ssh root@black "nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra/<rev>#black"
    ```
 
-9. **Verify** (`runbooks/observability.md`): `up` has the black series, a
+10. **Verify** (`runbooks/observability.md`): `up` has the black series, a
    LogsQL query for `_time:5m {source="journald"}` returns lines, and the
    delivery counters rise.
 
 **Replacing the VM** (a broken OS, a new size that needs a new VM): the data
 disk stays (the stack detaches it and protects it from destroy). Apply the
-stack with the new VM, then run steps 4 to 7, skipping the formatting in
+stack with the new VM, then run steps 4 to 8, skipping the formatting in
 step 4: `blkid` shows the existing `history-data` file system, and the
 install mounts it as it is. The new VM has a new managed identity; the
 stack's role assignment follows it.
@@ -180,6 +191,13 @@ On a new or repaired host, with the stores' data directories empty. The
 managed identity of a replacement VM needs the role assignment first
 (apply the stack).
 
+Restore onto a disk **without** the ready marker (a new data disk, or
+remove it first with `rm /var/lib/private/.history-ready` and stop both
+stores): without it the stores stay down, black's shippers keep buffering
+(2 GiB each), and no nightly backup overwrites the copy being restored.
+Create the marker and start the stores only when both restores are done
+and checked.
+
 Both stores run as a dynamic user. systemd hands a state directory to that
 user recursively only when the directory's owner is wrong, so every restore
 ends with root owning the store and starts it again.
@@ -194,7 +212,6 @@ export AZURE_STORAGE_ACCOUNT_NAME=modushistorybackup AZURE_USE_DEFAULT_CREDENTIA
 vmrestore -src=azblob://history-backups/victoriametrics/latest \
   -storageDataPath=/var/lib/private/victoriametrics
 chown -R root:root /var/lib/private/victoriametrics
-systemctl start victoriametrics
 ```
 
 VictoriaLogs, all partitions on a new host, or the days to repair on an
@@ -211,7 +228,13 @@ for day in $days; do   # or only the days to repair
   rclone sync ":azureblob:history-backups/victorialogs/partitions/$day" "/var/lib/private/victorialogs/partitions/$day"
 done
 chown -R root:root /var/lib/private/victorialogs
-systemctl start victorialogs
+```
+
+Then, with both restored:
+
+```sh
+touch /var/lib/private/.history-ready
+systemctl start victoriametrics victorialogs
 ```
 
 With `set -euo pipefail` (bash), a failed listing or transfer stops before VictoriaLogs

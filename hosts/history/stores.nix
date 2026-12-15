@@ -53,6 +53,12 @@ in {
     ];
   };
 
-  systemd.services.victoriametrics.unitConfig.RequiresMountsFor = ["/var/lib/private"];
-  systemd.services.victorialogs.unitConfig.RequiresMountsFor = ["/var/lib/private"];
+  systemd.services.victoriametrics.unitConfig = {
+    RequiresMountsFor = ["/var/lib/private"];
+    ConditionPathExists = ports.readyMarker;
+  };
+  systemd.services.victorialogs.unitConfig = {
+    RequiresMountsFor = ["/var/lib/private"];
+    ConditionPathExists = ports.readyMarker;
+  };
 }

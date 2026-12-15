@@ -11,5 +11,9 @@
   # infra/cloud/observability/azure stack (storage_account_name,
   # backup_container_name).
   storageAccount = "modushistorybackup";
+  # On the data disk: the stores start, and backups run, only once it
+  # exists, so an empty or half-restored disk never takes writes and never
+  # overwrites a backup (runbooks/history-host.md, "Install", "Restore").
+  readyMarker = "/var/lib/private/.history-ready";
   backupContainer = "history-backups";
 }

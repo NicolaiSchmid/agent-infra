@@ -130,6 +130,7 @@
     inherit description environment;
     after = stores ++ ["network-online.target"];
     requisite = stores;
+    unitConfig.ConditionPathExists = ports.readyMarker;
     wants = ["network-online.target"];
     serviceConfig = {
       Type = "oneshot";
