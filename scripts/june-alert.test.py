@@ -30,7 +30,9 @@ class ValidateTest(unittest.TestCase):
                      ['june-prod', 'product-backup', '', 'resolved'],
                      ['june-prod', 'product-backup-bundles', '', 'firing'],
                      ['june-prod', 'executor-db', 'executor-db-june-dev-health.service', 'firing'],
-                     ['june-prod', 'executor-db', 'executor-db-june-prod-backup.service', 'resolved']):
+                     ['june-prod', 'executor-db', 'executor-db-june-prod-backup.service', 'resolved'],
+                     ['june-prod', 'data-db', 'data-db-june-dev-health.service', 'firing'],
+                     ['june-prod', 'data-db', 'data-db-june-prod-backup.service', 'resolved']):
             with self.subTest(args=args):
                 self.assertEqual(june_alert.validate(args), tuple(args))
 
@@ -45,7 +47,10 @@ class ValidateTest(unittest.TestCase):
                      ['june-dev', 'runner-unit', 'sshd.service', 'firing'],
                      ['june-prod', 'executor-db', 'executor-db-june-prod.service', 'firing'],
                      ['june-prod', 'executor-db', 'executor-db-x-health.service; rm', 'firing'],
-                     ['june-prod', 'executor-db', 'hosted-runner-june-prod.service', 'firing']):
+                     ['june-prod', 'executor-db', 'hosted-runner-june-prod.service', 'firing'],
+                     ['june-prod', 'data-db', 'data-db-june-prod.service', 'firing'],
+                     ['june-prod', 'data-db', 'executor-db-june-prod-health.service', 'firing'],
+                     ['june-prod', 'executor-db', 'data-db-june-prod-health.service', 'firing']):
             with self.subTest(args=args):
                 with self.assertRaises(SystemExit):
                     june_alert.validate(args)

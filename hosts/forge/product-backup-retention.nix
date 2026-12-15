@@ -19,11 +19,13 @@
 }: let
   cfg = config.services.productBackupRetention;
   target = import ../storage-box-repository.nix;
-  # Series that always keep their newest archive: every Convex deployment and
-  # every executor database instance (hosts/black/executor-db/instances.nix).
+  # Series that always keep their newest archive: every Convex deployment,
+  # every executor database instance (hosts/black/executor-db/instances.nix)
+  # and every data database instance (hosts/black/data-db/instances.nix).
   current =
     builtins.attrNames (import ../black/convex/deployments.nix).deployments
-    ++ map (n: "executor-db-${n}") (builtins.attrNames (import ../black/executor-db/instances.nix).instances);
+    ++ map (n: "executor-db-${n}") (builtins.attrNames (import ../black/executor-db/instances.nix).instances)
+    ++ map (n: "data-db-${n}") (builtins.attrNames (import ../black/data-db/instances.nix).instances);
   stateDir = "/var/lib/product-backup-retention";
   logFile = "/var/log/product-backup-retention.log";
   secret = name: config.sops.secrets."product-backup-retention/${name}".path;

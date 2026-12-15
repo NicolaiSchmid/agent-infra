@@ -30,10 +30,13 @@
   # server's internal network, and only that backend.
   executorDbs = (import ./executor-db/instances.nix).instances;
   executorNetworks = name: lib.mapAttrsToList (db: _: "executor-db-${db}") (lib.filterAttrs (_: i: i.convex == name) executorDbs);
+  # The data databases (data-db.nix): the same, one server per deployment.
+  dataDbs = (import ./data-db/instances.nix).instances;
+  dataDbNetworks = name: lib.mapAttrsToList (db: _: "data-db-${db}") (lib.filterAttrs (_: i: i.convex == name) dataDbs);
   # The personal-messages gateway (messages.nix): only June's production
   # backend joins its network.
   messagesNetworks = name: lib.optional (name == "june-prod") "messages-june-prod";
-  privateNetworks = name: executorNetworks name ++ messagesNetworks name;
+  privateNetworks = name: executorNetworks name ++ dataDbNetworks name ++ messagesNetworks name;
   # The dashboard's own tailnet node (convex/dashboard.yaml), not black's
   # name, so it keeps its address when the stack moves.
   tailnetHost = "convex.takaya-buri.ts.net";
@@ -57,9 +60,9 @@
       CONVEX_MEMORY=${d.memory}
       CONVEX_CPUS=${d.cpus}
     '';
-  # Everything else an entry sets (deployments.nix) and its executor
-  # database networks, as a Compose overlay; none for an entry that only sets
-  # the required fields and has no executor database.
+  # Everything else an entry sets (deployments.nix) and its executor and
+  # data database networks, as a Compose overlay; none for an entry that only
+  # sets the required fields and has no such database.
   overrides = name: d:
     lib.optionalAttrs (d ? image) {inherit (d) image;}
     // lib.optionalAttrs (d ? environment) {inherit (d) environment;}
@@ -72,9 +75,9 @@
       # Compose merges these with the template's networks.
       networks = lib.genAttrs (privateNetworks name) (_: {});
     };
-  # The executor database and messages networks are external to this
-  # project; on a fresh host or a first switch they may not exist yet
-  # (executor-db.nix and messages.nix create them too).
+  # The executor database, data database and messages networks are external
+  # to this project; on a fresh host or a first switch they may not exist yet
+  # (executor-db.nix, data-db.nix and messages.nix create them too).
   # A create that loses a race with the other stack still finds the network.
   ensureNetworks = name: map (net: "${pkgs.bash}/bin/sh -c '${docker} network inspect ${net} >/dev/null 2>&1 || ${docker} network create --internal ${net} >/dev/null 2>&1 || ${docker} network inspect ${net} >/dev/null'") (privateNetworks name);
   overlayNetworks = name: lib.genAttrs (privateNetworks name) (_: {external = true;});
@@ -241,8 +244,8 @@
         ExecStartPre = ["${pkgs.coreutils}/bin/mkdir -p ${dataDir name}"] ++ ensureNetworks name;
         ExecStart = "${compose name d} up -d --wait --remove-orphans";
         # A switch reloads changed units before it starts new ones, so the
-        # reload that first joins an executor database network runs before
-        # executor-db-<name> has created it.
+        # reload that first joins an executor or data database network runs
+        # before executor-db-<name> or data-db-<name> has created it.
         ExecReload = ensureNetworks name ++ ["${compose name d} up -d --wait --remove-orphans"];
         ExecStartPost = pkgs.writeShellScript "convex-${name}-admin-key" ''
           set -eu
