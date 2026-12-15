@@ -225,13 +225,13 @@ def main() -> None:
             save_state(state, head)
             save_state(attempts, head, "0")
         except urllib.error.HTTPError as error:
+            # Handled, so not one of the deaths the attempt counter is for.
+            save_state(attempts, cursor, "0")
             if error.code in (401, 403):
                 # A rotated admin key: exit, and systemd restarts the poller
                 # with the current credential.
                 print(f"{deployment}: backend refused the admin key ({error.code}); restarting to reload it", file=sys.stderr, flush=True)
                 sys.exit(1)
-            # The process survived: a failure, not a death; it does not count.
-            save_state(attempts, cursor, "0")
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_MAX_S)
