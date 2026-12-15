@@ -74,11 +74,13 @@
         authorization.credentials_file = vmagentKey;
         scrape_timeout = "12s";
         # The collector's copy of the shippers' delivery counters is for the
-        # pager; the history gets them in full from the job below.
+        # pager; the history gets them in full from the job below. The
+        # collector's own scrape health of the shippers (up, scrape_*) stays:
+        # it is the pager's view, over the Docker bridge.
         metric_relabel_configs = [
           {
-            source_labels = ["job"];
-            regex = "shippers";
+            source_labels = ["job" "__name__"];
+            regex = "shippers;(vmagent|vm|vector)_.*";
             action = "drop";
           }
         ];

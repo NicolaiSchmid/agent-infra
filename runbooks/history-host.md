@@ -81,13 +81,14 @@ Nicolai's steps, in order. Nothing here has been applied.
 3. **Auth key.** Create a one-off, pre-authorized auth key with the tag
    `tag:history` (Settings → Keys).
 4. **Disks.** In the Ubuntu install image (Azure's udev rules name the
-   disks there), check that the OS disk is `/dev/disk/azure/scsi0/lun0`
-   (VMBus controller `f8b3781a…`, as in `hosts/history/disko.nix`) and the
-   data disk `/dev/disk/azure/scsi1/lun0`. Then format the data disk, once,
+   disks there), check that the OS disk `/dev/disk/azure/root` resolves to
+   the same device as the VMBus path in `hosts/history/disko.nix`
+   (controller `f8b3781a…`, lun 0), and that the data disk is
+   `/dev/disk/azure/scsi1/lun0`. Then format the data disk, once,
    and only if it is empty (the script stops on anything else):
 
    ```sh
-   ssh install@<public_ip> 'ls -l /dev/disk/azure/ /dev/disk/azure/scsi1/; lsblk -f'
+   ssh install@<public_ip> 'readlink -f /dev/disk/azure/root /dev/disk/by-path/acpi-VMBUS:00-vmbus-f8b3781a1e824818a1c363d806ec15bb-lun-0; ls -l /dev/disk/azure/scsi1/; lsblk -f'
    ssh install@<public_ip> 'set -eu
      d=/dev/disk/azure/scsi1/lun0
      # blkid -p exits 2 when it finds nothing: anything else (a file system,
