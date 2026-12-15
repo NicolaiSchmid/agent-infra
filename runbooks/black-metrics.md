@@ -28,7 +28,9 @@ Technical state only, never client data, as the status pages plan requires
 are where data could hide, so labels are guarded twice, both in
 `hosts/black/metrics/otelcol.yaml`.
 
-**1. The denylist.** Dropped at the scrape, from every Convex metric:
+**1. The denylist.** Removed from every Convex metric
+(`transform/convex`); series that only differed in a removed label are then
+summed into one, so no count is lost or duplicated:
 
 | Label | Where Convex sets it | Why it goes |
 |---|---|---|
@@ -73,8 +75,16 @@ Host labels are bounded by configuration instead: disks `nvme*` and
 `zram*` (not atlas's 64 network block devices), real filesystems (`btrfs`,
 `ext4`, `vfat`, `xfs`; overlay mounts are named after container layer
 ids), network interfaces except `veth*` (named after containers, new on
-every start). The per-process scraper (process names, command lines,
-owners) is not enabled; `system.processes.*` are counts.
+every start; the Docker bridges `br-<network>` stay, named after networks
+that live as long as their stack). The per-process scraper (process names,
+command lines, owners) is not enabled; `system.processes.*` are counts.
+
+Network counters come from a second, small collector (`hostnet`,
+`metrics/otelcol-hostnet.yaml`) in black's own network namespace: inside the
+main collector's container `/proc/net` shows only the container's
+interfaces. It serves port 13302, which the firewall accepts only from the
+project's `metrics0` bridge and drops on the tailnet; the main collector
+reads it through `host.docker.internal` and exports it with the rest.
 
 Convex serves `/metrics` on both of its ports, ahead of any HTTP action.
 Traefik's `convex-metrics-deny` router answers 403 for `/metrics` on every
@@ -92,7 +102,7 @@ key.
 | Both | Restart at zero when their backend restarts; a decrease is a reset | |
 | Host, `deployment="black"` | `system_cpu_*` (time and utilization per CPU and state, frequency, counts, load averages), `system_memory_*` and `system_linux_memory_*` (usage, utilization, limit, hugepages, dirty, shared), `system_disk_*` (io, io_time, operations, operation_time, pending, merged, weighted_io_time), `system_filesystem_*`, `system_network_*` (io, packets, errors, dropped, connections, conntrack), `system_paging_*`, `system_processes_*` | Every metric of the scrapers, optional ones included |
 | Collector, `deployment="black"`, `job="otelcol-contrib"` | `otelcol_*`: receiver, processor (refusals, cardinality guard), exporter, process | `instance` is the collector's run id, new at every start |
-| Scrape health | `up`, `scrape_duration_seconds`, `scrape_samples_*`, `scrape_series_added`, `target_info` | `up{deployment="june-prod"}` 0 = that backend did not answer |
+| Scrape health | `up`, `scrape_duration_seconds`, `scrape_samples_*`, `scrape_series_added`, `target_info` | `up{deployment="june-prod"}` 0 = that backend did not answer; `up{job="hostnet"}` 0 = no network counters |
 
 Why the renaming: Convex exposes VictoriaMetrics histograms (`# TYPE <name>
 vmhistogram`), which the Prometheus text parser rejects, failing the whole
@@ -119,10 +129,10 @@ Load test on 2026-12-15 with the pinned images: two fake backends of 46,000
 series each (93,000 exported) peaked at 650 MiB resident while being
 scraped, 64 ms per backend scrape, nothing refused. So the collector gets
 896m (`GOMEMLIMIT` 720 MiB, memory limiter 720 MiB with a 144 MiB spike
-allowance: above 576 MiB it refuses a scrape rather than grow), nginx 32m,
-`metrics.slice` 960M hard with no swap and 75% of one CPU. At the expected
-size it should sit near 250 to 300 MiB. The first to go in a host-wide
-OOM.
+allowance: above 576 MiB it refuses a scrape rather than grow), the
+network sidecar 64m, nginx 32m, `metrics.slice` 1024M hard with no swap and
+75% of one CPU. At the expected size the collector should sit near 250 to
+300 MiB. All three are the first to go in a host-wide OOM.
 
 ## Setup
 

@@ -27,14 +27,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Validate the collector configuration with its pinned image
+      - name: Validate both collector configurations with their pinned image
         run: |
           image=$(sed -n 's/^ *image: *\(otel.*\)/\1/p' hosts/black/metrics/compose.yaml)
           mkdir -p "$RUNNER_TEMP/hostfs"
-          docker run --rm \
-            -v "$PWD/hosts/black/metrics/otelcol.yaml:/etc/otelcol-contrib/config.yaml:ro" \
-            -v "$RUNNER_TEMP/hostfs:/hostfs:ro" \
-            "$image" validate --config=/etc/otelcol-contrib/config.yaml
+          for config in otelcol otelcol-hostnet; do
+            docker run --rm \
+              -v "$PWD/hosts/black/metrics/$config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+              -v "$RUNNER_TEMP/hostfs:/hostfs:ro" \
+              "$image" validate --config=/etc/otelcol-contrib/config.yaml
+          done
       - name: Check the nginx configuration that makes Convex's metrics readable
         run: |
           image=$(sed -n 's/^ *image: *\(nginx.*\)/\1/p' hosts/black/metrics/compose.yaml)

@@ -1,0 +1,46 @@
+# The second collector (metrics/compose.yaml, service hostnet): black's
+# network counters. It runs in the host's network namespace, which the main
+# collector cannot see (its /proc/net is its container's), and serves them
+# on port 13302 to the main collector only: metrics.nix accepts that port on
+# the metrics0 bridge and refuses it on the tailnet; the public interfaces
+# never accept it. The main collector exports them (otelcol.yaml,
+# prometheus/hostnet).
+
+receivers:
+  host_metrics:
+    collection_interval: 15s
+    scrapers:
+      # Not the veth pairs: named after container ids, a new one for every
+      # container start.
+      network:
+        exclude:
+          interfaces: ["veth.*"]
+          match_type: regexp
+        metrics:
+          system.network.conntrack.count: {enabled: true}
+          system.network.conntrack.max: {enabled: true}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 48
+    spike_limit_mib: 12
+  batch: {}
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:13302
+    metric_expiration: 1m
+    without_scope_info: true
+
+service:
+  telemetry:
+    logs:
+      level: warn
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [host_metrics]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]

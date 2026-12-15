@@ -12,9 +12,13 @@
 #   characters), readable only by root and the collector's user;
 #   `black-metrics-key` prints it for the checker's BLACK_METRICS_KEY.
 # - metrics.slice, outside client-data.slice: a hard ceiling of its own
-#   (the collector's 896m and nginx's 32m, plus a little), so the collector
-#   cannot add to the Convex backends' memory pressure. Sizing:
-#   runbooks/black-metrics.md, "Resources".
+#   (the collector's 896m, the network sidecar's 64m and nginx's 32m, plus a
+#   little), so the collector cannot add to the Convex backends' memory
+#   pressure. Sizing: runbooks/black-metrics.md, "Series count and
+#   resources".
+# - Port 13302: the network sidecar in the host's namespace
+#   (metrics/otelcol-hostnet.yaml), accepted only from the project's
+#   metrics0 bridge and refused on the tailnet.
 {stateDir}: {
   config,
   pkgs,
@@ -33,8 +37,10 @@
     METRICS_HOST=${hostname}
     METRICS_REWRITE_CONFIG=${./metrics/rewrite.conf}
     METRICS_REWRITE_INCLUDE=${./metrics/vmhistogram.conf}
+    METRICS_HOSTNET_CONFIG=${./metrics/otelcol-hostnet.yaml}
     METRICS_MEMORY=896m
   '';
+  hostnetPort = 13302;
   docker = "${config.virtualisation.docker.package}/bin/docker";
   compose = "${docker} compose -p black-metrics --project-directory ${dir} -f ${./metrics/compose.yaml} --env-file ${envFile}";
 
@@ -52,8 +58,8 @@ in {
   systemd.slices.metrics = {
     description = "Metrics collector for the status checker";
     sliceConfig = {
-      MemoryMax = "960M";
-      MemoryHigh = "960M";
+      MemoryMax = "1024M";
+      MemoryHigh = "1024M";
       MemorySwapMax = "0";
       CPUQuota = "75%";
       CPUWeight = 10;
@@ -62,6 +68,14 @@ in {
   };
 
   systemd.tmpfiles.rules = ["d ${dir} 0700 root root -"];
+
+  networking.firewall = {
+    # The tailnet is a trusted interface on black; this port is not for it.
+    tailnetRefusedTCPPorts = [(toString hostnetPort)];
+    extraCommands = ''
+      ip46tables -I nixos-fw -i metrics0 -p tcp --dport ${toString hostnetPort} -j nixos-fw-accept
+    '';
+  };
 
   environment.systemPackages = [printKey];
 

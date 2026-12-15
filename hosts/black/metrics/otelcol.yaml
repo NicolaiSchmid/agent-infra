@@ -51,14 +51,21 @@ receivers:
               regex: "(.+)_(bucket|sum|count)"
               target_label: __name__
               replacement: "$${1}_vm$${2}"
-            # The label denylist (runbooks/black-metrics.md, "Data rule").
-            - action: labeldrop
-              regex: ".+_id|client_version|version|key"
         - job_name: otelcol
           scrape_interval: 15s
           static_configs:
             - targets: ["127.0.0.1:8888"]
               labels: {deployment: black}
+  # black's network counters, from the sidecar in the host's network
+  # namespace (otelcol-hostnet.yaml): inside this container /proc/net is the
+  # container's own namespace.
+  prometheus/hostnet:
+    config:
+      scrape_configs:
+        - job_name: hostnet
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["host.docker.internal:13302"]
   host_metrics:
     root_path: /hostfs
     collection_interval: 15s
@@ -96,15 +103,7 @@ receivers:
           match_type: strict
         metrics:
           system.filesystem.utilization: {enabled: true}
-      # Not the veth pairs: named after container ids, a new one for every
-      # container start.
-      network:
-        exclude:
-          interfaces: ["veth.*"]
-          match_type: regexp
-        metrics:
-          system.network.conntrack.count: {enabled: true}
-          system.network.conntrack.max: {enabled: true}
+      # The network scraper runs in otelcol-hostnet.yaml (prometheus/hostnet).
       paging:
         metrics:
           system.paging.utilization: {enabled: true}
@@ -121,16 +120,24 @@ processors:
     check_interval: 1s
     limit_mib: 720
     spike_limit_mib: 144
-  # The cardinality guard strips a label only from gauges and delta sums (it
-  # cannot merge cumulative streams), so Convex's counters are read as
-  # gauges: each holds the cumulative value, which restarts at zero with its
-  # backend. Its histograms are gauges already (vmbucket, vmsum, vmcount).
+  # 1. The label denylist (runbooks/black-metrics.md, "Data rule"). Series
+  #    that only differed in a removed label are summed, not left as
+  #    duplicates for the exporter to drop.
+  # 2. The cardinality guard strips a label only from gauges and delta sums
+  #    (it cannot merge cumulative streams), so Convex's counters are read as
+  #    gauges: each holds the cumulative value, which restarts at zero with
+  #    its backend. Its histograms are gauges already (vmbucket, vmsum,
+  #    vmcount). A sum of cumulative values stays cumulative.
   transform/convex:
     error_mode: ignore
     metric_statements:
+      - context: datapoint
+        statements:
+          - delete_matching_keys(attributes, "^(.+_id|client_version|version|key)$")
       - context: metric
         statements:
           - convert_sum_to_gauge() where type == METRIC_DATA_TYPE_SUM
+          - aggregate_on_attributes("sum") where type == METRIC_DATA_TYPE_GAUGE
   # A label gaining more than 500 values a day that it did not have the day
   # before is removed from that metric (the metric stays, its series merge).
   # Labels with a fixed set of values gain none after their first day, and
@@ -184,6 +191,6 @@ service:
       processors: [memory_limiter, transform/convex, cardinality_guardian, batch]
       exporters: [prometheus]
     metrics/host:
-      receivers: [host_metrics]
+      receivers: [host_metrics, prometheus/hostnet]
       processors: [memory_limiter, transform/host, batch]
       exporters: [prometheus]
