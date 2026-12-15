@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -49,12 +50,15 @@ def main():
     # Refuse anything that is not exactly an extracted Convex archive before
     # deleting it: its three files, plus at most the age payload and earlier
     # exercise directories of this script.
-    names = {entry.name for entry in root.iterdir()} if root.is_dir() else set()
-    required = {'manifest.json', 'recovery.tar', 'export.zip'}
-    extra = {n for n in names - required if n != 'payload.tar.age' and not n.startswith('exercise-')}
-    if not required <= names or extra:
+    entries = {entry.name: entry for entry in root.iterdir()} if root.is_dir() else {}
+    required = ('manifest.json', 'recovery.tar', 'export.zip')
+    extra = [n for n, e in entries.items() if n not in required
+             and not (n == 'payload.tar.age' and e.is_file())
+             and not (re.fullmatch(r'exercise-[0-9]+', n) and e.is_dir() and not e.is_symlink())]
+    missing = [n for n in required if not (n in entries and entries[n].is_file() and not entries[n].is_symlink())]
+    if missing or extra:
         p.error(f'{root} is not an extracted Convex product archive '
-                f'(missing {sorted(required - names)}, unexpected {sorted(extra)})')
+                f'(missing {missing}, unexpected {sorted(extra)})')
     leftovers = []
     try:
         drill(root, a.cli, receipt_path, leftovers)
@@ -177,28 +181,21 @@ def drill(root, cli, receipt_path, leftovers):
         raise
     finally:
         # Only resources created by this invocation; never global prune.
-        def gone(args):
-            return subprocess.run(['docker', *args], capture_output=True).returncode != 0
-        if subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True).returncode != 0 \
-                and not gone(['container', 'inspect', name]):
+        def absent(kind, ident):
+            check = subprocess.run(['docker', kind, 'inspect', ident], capture_output=True)
+            return check.returncode != 0 and b'No such' in check.stderr
+        subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True)
+        if not absent('container', name):
             leftovers.append(f'container {name}')
-        if subprocess.run(['docker', 'network', 'rm', network], capture_output=True).returncode != 0 \
-                and not gone(['network', 'inspect', network]):
+        subprocess.run(['docker', 'network', 'rm', network], capture_output=True)
+        if not absent('network', network):
             leftovers.append(f'network {network}')
         # The backend wrote the restored database as its own user; remove it with
-        # the same image so the directory can be deleted without root.
-        data = work / 'data'
-        cleared = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
-                                  '--mount', f'type=bind,source={data},target=/data',
-                                  image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
-        if cleared.returncode != 0:
-            try:
-                remaining = any(data.iterdir())
-            except OSError:
-                remaining = True
-            if remaining:
-                leftovers.append(f'restored database {data}')
-
+        # the same image so the directory can be deleted without root. Whether
+        # anything is left is checked once the whole directory is removed.
+        subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
+                        '--mount', f'type=bind,source={work / "data"},target=/data',
+                        image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
 
 if __name__ == '__main__':
     main()
