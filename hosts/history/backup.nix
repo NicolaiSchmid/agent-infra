@@ -9,8 +9,8 @@
 #   Sundays also a server-side copy into victoriametrics/weekly/<ISO week>;
 #   the eight newest weekly copies are kept.
 # - VictoriaLogs: one snapshot per day partition, synced with rclone into
-#   victorialogs/partitions/<YYYYMMDD>. A partition older than two days is
-#   finished: it is marked done and not uploaded again.
+#   victorialogs/partitions/<YYYYMMDD>, every partition every night (late
+#   logs land in old ones; unchanged files are skipped by size and time).
 # - Deleted blobs stay recoverable for 14 days (container soft delete).
 # - Each run records its finish in VictoriaMetrics as
 #   history_backup_last_success_timestamp_seconds{store=...}.
@@ -68,20 +68,26 @@
     name = "history-backup-victorialogs";
     runtimeInputs = [pkgs.rclone pkgs.curl pkgs.jq pkgs.coreutils];
     text = ''
-      cutoff=$(date -u -d '2 days ago' +%Y%m%d)
-      done_list=$(rclone lsf ${remote}/victorialogs/done/ 2>/dev/null || true)
-      for dir in /var/lib/private/victorialogs/partitions/*/; do
+      partitions=/var/lib/private/victorialogs/partitions
+      curl -fsS ${vlUrl}/health >/dev/null
+      [ -d "$partitions" ] || { echo "no $partitions" >&2; exit 1; }
+      snapshot=
+      cleanup() {
+        if [ -n "$snapshot" ]; then
+          curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/delete?path=$snapshot" >/dev/null || true
+        fi
+      }
+      trap cleanup EXIT
+      # Every partition, every night: late logs (Vector's buffer after an
+      # outage) land in old partitions, and rclone compares size and
+      # modification time, so an unchanged partition costs one listing.
+      for dir in "$partitions"/*/; do
         [ -d "$dir" ] || continue
         day=$(basename "$dir")
-        if [ "$day" -lt "$cutoff" ] && printf '%s\n' "$done_list" | grep -qx "$day"; then
-          continue
-        fi
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
-        rclone sync --checksum "$snapshot" "${remote}/victorialogs/partitions/$day"
-        curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/delete?path=$snapshot" >/dev/null
-        if [ "$day" -lt "$cutoff" ]; then
-          rclone touch "${remote}/victorialogs/done/$day"
-        fi
+        rclone sync "$snapshot" "${remote}/victorialogs/partitions/$day"
+        cleanup
+        snapshot=
       done
       ${stamp "victorialogs"}
     '';
@@ -90,6 +96,7 @@
   unit = description: script: {
     inherit description environment;
     after = ["victoriametrics.service" "victorialogs.service" "network-online.target"];
+    requires = ["victoriametrics.service" "victorialogs.service"];
     wants = ["network-online.target"];
     serviceConfig = {
       Type = "oneshot";

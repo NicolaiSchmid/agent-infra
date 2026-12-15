@@ -20,6 +20,9 @@
 # only to the history host (a § 203 provider), never to the public metrics
 # endpoint.
 #
+# vmagent reads the collector's key from black-metrics' key file (first
+# line) and restarts when it changes, so a rotation never leaves it behind.
+#
 # Delivery counters for the pager (vmagent's and Vector's) reach
 # metrics.modusservice.com through the collector (metrics/otelcol.yaml,
 # prometheus/shippers); names in runbooks/observability.md.
@@ -48,7 +51,18 @@
   shipped = ["june-prod" "modus-gateway-prod"];
 
   keyFile = "${stateDir}/metrics/key/token";
-  vmagentKey = "/run/credentials/vmagent-history.service/metrics-key";
+  # The first line of the collector's key file (one key per line, the first
+  # is always valid; runbooks/black-metrics.md, "Rotate the key"), copied at
+  # every start; vmagent-history-key.path restarts vmagent when the file
+  # changes.
+  vmagentKey = "/run/vmagent-history/metrics-key";
+  copyKey = pkgs.writeShellScript "vmagent-history-key" ''
+    set -eu
+    umask 077
+    ${pkgs.gawk}/bin/awk 'NF && $1 !~ /^#/ { printf "%s", $1; exit }' ${keyFile} > ${vmagentKey}.tmp
+    ${pkgs.coreutils}/bin/chown vmagent-history: ${vmagentKey}.tmp
+    ${pkgs.coreutils}/bin/mv ${vmagentKey}.tmp ${vmagentKey}
+  '';
   scrapeConfig = (pkgs.formats.yaml {}).generate "vmagent-scrape.yaml" {
     global.scrape_interval = "15s";
     scrape_configs = [
@@ -230,8 +244,12 @@ in {
             "-loggerLevel=WARN"
           ];
           Environment = "GOMEMLIMIT=100MiB";
-          LoadCredential = "metrics-key:${keyFile}";
-          DynamicUser = true;
+          # As root ("+"): the key file is root's.
+          ExecStartPre = "+${copyKey}";
+          User = "vmagent-history";
+          Group = "vmagent-history";
+          RuntimeDirectory = "vmagent-history";
+          RuntimeDirectoryMode = "0700";
           StateDirectory = "vmagent-history";
           Restart = "always";
           RestartSec = 10;
@@ -244,7 +262,27 @@ in {
         };
       };
     }
+    // {
+      vmagent-history-key = {
+        description = "Restart vmagent-history for a changed metrics key";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${config.systemd.package}/bin/systemctl try-restart vmagent-history.service";
+        };
+      };
+    }
     // lib.mergeAttrsList (map pollerService shipped);
+
+  systemd.paths.vmagent-history-key = {
+    wantedBy = ["multi-user.target"];
+    pathConfig.PathChanged = keyFile;
+  };
+
+  users.users.vmagent-history = {
+    isSystemUser = true;
+    group = "vmagent-history";
+  };
+  users.groups.vmagent-history = {};
 
   networking.firewall = {
     tailnetRefusedTCPPorts = map toString [ports.vectorMetrics ports.vmagent];

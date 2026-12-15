@@ -220,7 +220,10 @@ directory). So a rotation has no gap:
    ```
 
    `black-metrics-key` prints the first line's key, so it prints the new
-   one again.
+   one again. vmagent, which ships this endpoint to the history host, uses
+   the first line too and restarts by itself whenever the file changes
+   (`vmagent-history-key.path`), so it moves to the new key in this step
+   without a gap.
 
 Deleting the file and restarting `black-metrics` generates a fresh key,
 with a gap until the checker has it.

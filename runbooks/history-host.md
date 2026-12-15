@@ -138,7 +138,7 @@ managed identity:
 | Store | When (UTC) | Where in the container |
 |---|---|---|
 | VictoriaMetrics | 02:30 | `victoriametrics/latest` (incremental), Sundays also `victoriametrics/weekly/<ISO week>` (8 kept) |
-| VictoriaLogs | 03:30 | `victorialogs/partitions/<YYYYMMDD>`; finished days listed in `victorialogs/done/` |
+| VictoriaLogs | 03:30 | `victorialogs/partitions/<YYYYMMDD>`, every day partition each night (unchanged files are skipped) |
 
 Deleted blobs stay recoverable for 14 days. Check:
 
