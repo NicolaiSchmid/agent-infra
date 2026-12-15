@@ -50,7 +50,9 @@ in {
           content = {
             type = "filesystem";
             format = "ext4";
-            mountpoint = "/data";
+            # Where systemd keeps the state of DynamicUser services: both
+            # stores (stores.nix) create their directories here themselves.
+            mountpoint = "/var/lib/private";
             mountOptions = ["noatime"];
           };
         };

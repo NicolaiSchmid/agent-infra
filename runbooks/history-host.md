@@ -207,5 +207,5 @@ starts again; fix the cause and run it again (rclone skips what is there).
    echo 1 > "/sys/class/block/${disk##*/}/device/rescan"
    growpart "$disk" 1
    resize2fs "${disk}1"
-   df -h /data
+   df -h /var/lib/private
    ```

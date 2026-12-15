@@ -5,27 +5,12 @@
 # the gate, and the firewall admits their ports on tailscale0 only.
 #
 # The NixOS modules run both with DynamicUser, so their state lives in
-# /var/lib/private/<name>; those two directories are bind mounts of the data
-# disk.
+# /var/lib/private/<name>, which is the data disk's mount point (disko.nix).
 _: let
   ports = import ./ports.nix;
-  onData = name: {
-    "/var/lib/private/${name}" = {
-      device = "/data/${name}";
-      fsType = "none";
-      options = ["bind"];
-      depends = ["/data"];
-    };
-  };
 in {
-  systemd.tmpfiles.rules = [
-    "d /var/lib/private 0700 root root -"
-    # Created if missing, never re-owned: systemd hands them to each
-    # service's dynamic user (StateDirectory), and a switch must not undo it.
-    "d /data/victoriametrics - - - -"
-    "d /data/victorialogs - - - -"
-  ];
-  fileSystems = onData "victoriametrics" // onData "victorialogs";
+  # The data disk's root; systemd wants this directory private.
+  systemd.tmpfiles.rules = ["d /var/lib/private 0700 root root -"];
 
   services.victoriametrics = {
     enable = true;
@@ -53,6 +38,6 @@ in {
     ];
   };
 
-  systemd.services.victoriametrics.unitConfig.RequiresMountsFor = ["/var/lib/private/victoriametrics"];
-  systemd.services.victorialogs.unitConfig.RequiresMountsFor = ["/var/lib/private/victorialogs"];
+  systemd.services.victoriametrics.unitConfig.RequiresMountsFor = ["/var/lib/private"];
+  systemd.services.victorialogs.unitConfig.RequiresMountsFor = ["/var/lib/private"];
 }
