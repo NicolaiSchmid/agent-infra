@@ -72,12 +72,12 @@
       curl -fsS ${vlUrl}/health >/dev/null
       [ -d "$partitions" ] || { echo "no $partitions" >&2; exit 1; }
       snapshot=
-      cleanup() {
-        if [ -n "$snapshot" ]; then
-          curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/delete?path=$snapshot" >/dev/null || true
-        fi
+      release() {
+        curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/delete?path=$snapshot" >/dev/null
+        snapshot=
       }
-      trap cleanup EXIT
+      # On failure, release the snapshot still held; the run fails anyway.
+      trap '[ -z "$snapshot" ] || release || true' EXIT
       # Every partition, every night: late logs (Vector's buffer after an
       # outage) land in old partitions, and rclone compares size and
       # modification time, so an unchanged partition costs one listing.
@@ -86,8 +86,7 @@
         day=$(basename "$dir")
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
         rclone sync "$snapshot" "${remote}/victorialogs/partitions/$day"
-        cleanup
-        snapshot=
+        release
       done
       ${stamp "victorialogs"}
     '';

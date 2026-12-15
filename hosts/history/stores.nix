@@ -20,8 +20,10 @@ _: let
 in {
   systemd.tmpfiles.rules = [
     "d /var/lib/private 0700 root root -"
-    "d /data/victoriametrics 0700 root root -"
-    "d /data/victorialogs 0700 root root -"
+    # Created if missing, never re-owned: systemd hands them to each
+    # service's dynamic user (StateDirectory), and a switch must not undo it.
+    "d /data/victoriametrics - - - -"
+    "d /data/victorialogs - - - -"
   ];
   fileSystems = onData "victoriametrics" // onData "victorialogs";
 

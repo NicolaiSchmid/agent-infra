@@ -146,11 +146,13 @@ Deleted blobs stay recoverable for 14 days. Check:
 
 ```sh
 ssh root@history 'systemctl list-timers "history-backup-*"; systemctl status history-backup-victoriametrics history-backup-victorialogs --no-pager | tail -20'
-curl -s http://history.takaya-buri.ts.net:8428/api/v1/query \
-  --data-urlencode 'query=time() - history_backup_last_success_timestamp_seconds'
+curl -s http://history.takaya-buri.ts.net:8428/api/v1/query --data-urlencode \
+  'query=time() - last_over_time(history_backup_last_success_timestamp_seconds[30d])' \
+  | jq '.data.result[] | [.metric.store, .value[1]]'
 ```
 
-Both values must stay under 90,000 seconds.
+Both stores must be listed, each under 90,000 seconds. A missing store has
+not finished a backup in 30 days.
 
 ## Restore
 
