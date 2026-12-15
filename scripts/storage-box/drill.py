@@ -48,6 +48,8 @@ def main():
     receipt_path = a.receipt.resolve()
     if receipt_path.is_relative_to(root):
         p.error('--receipt must be outside the archive directory, which the drill deletes')
+    if receipt_path.exists():
+        p.error(f'{receipt_path} exists; each drill writes a new receipt')
     # Refuse anything that is not exactly an extracted Convex archive before
     # deleting it: its three files, plus at most the age payload. A leftover
     # exercise-* directory means an interrupted drill whose container may still
@@ -106,9 +108,9 @@ def drill(root, cli, leftovers):
         'CONVEX_CLOUD_ORIGIN=http://127.0.0.1:3210',
         'CONVEX_SITE_ORIGIN=http://127.0.0.1:3211',
         'DISABLE_BEACON=true', 'DISABLE_METRICS_ENDPOINT=true', 'RUST_LOG=warn']) + '\n')
-    subprocess.run(['docker', 'network', 'create', '--internal', network], stdout=subprocess.DEVNULL, check=True)
     started = time.monotonic()
     try:
+        subprocess.run(['docker', 'network', 'create', '--internal', network], stdout=subprocess.DEVNULL, check=True)
         subprocess.run(['docker', 'run', '-d', '--name', name, '--network', network,
                         '--memory', '3072m', '--memory-swap', '3072m', '--cpus', '2',
                         '--pids-limit', '256', '--log-driver', 'json-file', '--log-opt', 'max-size=5m',
