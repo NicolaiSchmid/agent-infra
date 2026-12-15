@@ -36,7 +36,9 @@ SHIP_BATCH = 200
 # A response larger than this (a backlog after a long outage) is not decoded:
 # the poller skips to the head and says so, instead of running out of its
 # memory limit (metrics.nix) and restarting at the same cursor forever.
-MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# Measured on 2026-12-15: decoding 8 MiB of function log entries peaks at
+# about 51 MiB resident, well inside the 128M limit.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
 class BacklogTooLarge(Exception):

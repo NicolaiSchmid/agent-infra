@@ -86,7 +86,12 @@
         [ -d "$dir" ] || continue
         day=$(basename "$dir")
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
-        rclone sync "$snapshot" "${remote}/victorialogs/partitions/$day"
+        # Two steps, so an interrupted run never leaves a backup whose
+        # parts.json names parts that are not there: first every new part
+        # (the previous parts.json and its parts stay), then the metadata,
+        # and only then deletions of parts the partition no longer has.
+        rclone copy --exclude '**/parts.json' "$snapshot" "${remote}/victorialogs/partitions/$day"
+        rclone sync --delete-after "$snapshot" "${remote}/victorialogs/partitions/$day"
         release
         synced=$((synced + 1))
       done
