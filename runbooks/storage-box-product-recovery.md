@@ -339,9 +339,12 @@ receipts include image/config/access results.
 
 Restored copies are deleted after use (MODUS DSFA, section 2.5). Whether the drill
 passes or fails, `drill.py` removes the container, its network, the restored
-database and the extracted archive DIRECTORY itself; only the receipt (counts,
-digests, image, no records) remains at `--receipt`. If it cannot remove DIRECTORY
-it exits non-zero and says so: delete it by hand before ending the drill. A manual
+database and the extracted archive DIRECTORY itself. Only a drill that passed and
+removed all of it writes the receipt (counts, digests, image, no records,
+`restored_copy_removed: true`) to `--receipt`. If anything is left it writes no
+receipt, exits non-zero and names what to delete by hand. It refuses a DIRECTORY
+that still holds an `exercise-*` directory from an interrupted drill: remove that
+drill's `product-restore-*` container and network first. A manual
 restore without `drill.py` ends the same way: `docker rm -f -v` the backend, remove
 its network, delete the extraction and any decrypted `payload.tar.age` contents, and
 record the deletion in the drill receipt.

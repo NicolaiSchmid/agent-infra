@@ -3,14 +3,14 @@ Requires the archived backend image locally and an installed Convex CLI main.js.
 Never points at production: uses a fresh Docker internal network with no published ports.
 A restored copy is removed after use (DSFA section 2.5, OP-43 no. 3): whether the
 drill passes or fails, the container, its network, the restored state and the
-extracted archive directory itself are deleted. Only the receipt survives, written
-to --receipt outside that directory; it holds counts and digests, no records.
+extracted archive directory itself are deleted. Only a drill that passed and removed
+everything writes its receipt, to --receipt outside that directory; it holds counts
+and digests, no records.
 """
 import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -48,31 +48,36 @@ def main():
     if receipt_path.is_relative_to(root):
         p.error('--receipt must be outside the archive directory, which the drill deletes')
     # Refuse anything that is not exactly an extracted Convex archive before
-    # deleting it: its three files, plus at most the age payload and earlier
-    # exercise directories of this script.
+    # deleting it: its three files, plus at most the age payload. A leftover
+    # exercise-* directory means an interrupted drill whose container may still
+    # run; it is refused so the operator removes that first.
     entries = {entry.name: entry for entry in root.iterdir()} if root.is_dir() else {}
     required = ('manifest.json', 'recovery.tar', 'export.zip')
     extra = [n for n, e in entries.items() if n not in required
-             and not (n == 'payload.tar.age' and e.is_file())
-             and not (re.fullmatch(r'exercise-[0-9]+', n) and e.is_dir() and not e.is_symlink())]
+             and not (n == 'payload.tar.age' and e.is_file() and not e.is_symlink())]
     missing = [n for n in required if not (n in entries and entries[n].is_file() and not entries[n].is_symlink())]
     if missing or extra:
         p.error(f'{root} is not an extracted Convex product archive '
                 f'(missing {missing}, unexpected {sorted(extra)})')
     leftovers = []
+    receipt = None
     try:
-        drill(root, a.cli, receipt_path, leftovers)
+        receipt = drill(root, a.cli, leftovers)
     finally:
         shutil.rmtree(root, ignore_errors=True)
         if root.exists():
             leftovers.append(f'directory {root}')
         if leftovers:
-            print('restored copy not fully removed; delete by hand: ' + ', '.join(leftovers), file=sys.stderr)
+            print('restored copy not fully removed, no receipt written; delete by hand: '
+                  + ', '.join(leftovers), file=sys.stderr)
             sys.exit(1)
         print(f'removed restored copy {root}')
+    # Only a drill that verified the restore and removed every copy gets a receipt.
+    receipt_path.write_text(json.dumps(dict(receipt, restored_copy_removed=True), indent=2))
+    print(f"{receipt['deployment']}: records, blob SHA256s, instance access and archived image verified in isolation")
 
 
-def drill(root, cli, receipt_path, leftovers):
+def drill(root, cli, leftovers):
     os.umask(0o077)
     manifest = json.loads((root / 'manifest.json').read_text())
     with tarfile.open(root / 'recovery.tar') as tar:
@@ -169,8 +174,7 @@ def drill(root, cli, receipt_path, leftovers):
                        application_environment_verified=app_env is not None,
                        instance_secret_admin_access=True, isolated_network=True,
                        image=image, elapsed_seconds=round(time.monotonic() - started, 2))
-        receipt_path.write_text(json.dumps(receipt, indent=2))
-        print(f"{manifest['deployment']}: records, blob SHA256s, instance access and archived image verified in isolation")
+        return receipt
     except BaseException:
         # Only the backend's exit state, never its log lines: they can name
         # restored records and would outlive the restored copy.
