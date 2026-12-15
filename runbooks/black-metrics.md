@@ -69,10 +69,10 @@ only once Convex has recorded it at least once since its last start.
 3. Hand the key to the checker:
 
    ```sh
-   ssh root@black black-metrics-key | npx wrangler secret put BLACK_METRICS_KEY --config apps/status/wrangler.pager.jsonc
+   ssh root@black black-metrics-key | pnpm --dir apps/status exec wrangler secret put BLACK_METRICS_KEY --config wrangler.pager.jsonc
    ```
 
-   (run in `apps/status` of the june repository) and set the pager's plain
+   (run from the root of the june repository) and set the pager's plain
    variable `BLACK_METRICS_URL=https://metrics.modusservice.com/metrics` in
    `apps/status/wrangler.pager.jsonc`.
 
@@ -113,7 +113,7 @@ reloads the file when it changes (in place: the container mounts the
 directory). So a rotation has no gap:
 
 1. On black, add a new key on a line of its own:
-   `printf '\n%s' "$(openssl rand -hex 32)" >> /var/lib/client-data/metrics/key/token`
+   `openssl rand -hex 32 >> /var/lib/client-data/metrics/key/token`
 2. Set the new key (the file's second line) as the checker's
    `BLACK_METRICS_KEY` and deploy the pager.
 3. Remove the first line, so only the new key is left, and give the

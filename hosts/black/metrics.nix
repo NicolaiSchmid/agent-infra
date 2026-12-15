@@ -34,10 +34,11 @@
 
   printKey = pkgs.writeShellApplication {
     name = "black-metrics-key";
+    runtimeInputs = [pkgs.gnused];
     text = ''
       # The key on the file's first line: the one the checker should send
       # (one key per line; runbooks/black-metrics.md, "Rotate the key").
-      read -r key _ < ${keyFile}
+      key=$(sed -n '1{s/[[:space:]].*//;p;q}' ${keyFile})
       printf '%s' "$key"
     '';
   };
@@ -72,7 +73,7 @@ in {
       install -d -m 0750 -o root -g ${toString collectorUid} ${keyDir}
       if [ ! -s ${keyFile} ]; then
         umask 077
-        printf '%s' "$(openssl rand -hex 32)" > ${keyFile}.tmp
+        openssl rand -hex 32 > ${keyFile}.tmp
         mv ${keyFile}.tmp ${keyFile}
       fi
       chown root:${toString collectorUid} ${keyFile}
