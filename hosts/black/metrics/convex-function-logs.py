@@ -159,15 +159,13 @@ def main() -> None:
         # First start: the head, in the backend's milliseconds.
         saved = (time.time() * 1000, "")
         save_state(state, saved[0])
-    cursor, last = saved
     backoff = 1
     while True:
+        # The checkpoint on disk is the truth: after any failure the next
+        # poll starts from what was saved last.
+        cursor, last = load_state(state) or saved
         try:
-            new_cursor = step(backend, key, vector, deployment, state, cursor, last)
-            if new_cursor != cursor:
-                cursor, last = new_cursor, ""
-            else:
-                last = (load_state(state) or (cursor, ""))[1]
+            step(backend, key, vector, deployment, state, cursor, last)
             backoff = 1
         except BacklogTooLarge:
             head = time.time() * 1000
@@ -178,7 +176,6 @@ def main() -> None:
                 flush=True,
             )
             save_state(state, head)
-            cursor, last = head, ""
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
