@@ -117,6 +117,13 @@
             continue
           fi
         fi
+        # While a partition's backup is being replaced it is not complete:
+        # its marker goes first and comes back only after the whole sync, so
+        # a restore never takes a half-updated partition (it is retried the
+        # next night).
+        if printf '%s\n' "$complete" | grep -qx "$day"; then
+          rclone deletefile "${remote}/victorialogs/complete/$day"
+        fi
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
         # Two steps, so an interrupted run never leaves a backup whose
         # parts.json names parts that are not there: first every new part

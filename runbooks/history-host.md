@@ -220,7 +220,8 @@ existing one:
 ```bash
 set -euo pipefail
 export RCLONE_AZUREBLOB_ACCOUNT=modushistorybackup RCLONE_AZUREBLOB_ENV_AUTH=true RCLONE_CONFIG=/dev/null
-# Only partitions whose upload completed at least once.
+# Only partitions whose last upload completed (one being replaced when a
+# run was cut short has no marker until the next night's run).
 days=$(rclone lsf :azureblob:history-backups/victorialogs/complete/)
 [ -n "$days" ] || { echo "no partitions in the backup"; exit 1; }
 systemctl stop victorialogs

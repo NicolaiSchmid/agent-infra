@@ -204,6 +204,9 @@ in {
           # Rotated files before the current one, so a line split across a
           # rotation is joined in order (docker_joined).
           oldest_first = true;
+          # Let go of a rotated file after 10 minutes, so a file Docker
+          # deleted does not keep its space on black's full disk.
+          rotate_wait_secs = 600;
           max_line_bytes = 2000000;
         };
         convex = {
