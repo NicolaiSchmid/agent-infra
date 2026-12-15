@@ -77,7 +77,7 @@ receivers:
           metric_relabel_configs:
             - source_labels: [__name__]
               action: keep
-              regex: "vmagent_remotewrite_(requests|errors|retries_count|packets_dropped|samples_dropped|rows_pushed_after_relabel|bytes_sent)_total|vmagent_remotewrite_pending_data_bytes|vm_promscrape_scrapes_(total|failed_total)|vector_component_(sent|received|discarded)_events_total|vector_component_errors_total|vector_http_client_(errors|responses)_total|vector_buffer_(events|byte_size|discarded_events_total)"
+              regex: "vmagent_remotewrite_(requests|errors|retries_count|packets_dropped|samples_dropped|rows_pushed_after_relabel|bytes_sent)_total|vmagent_remotewrite_pending_data_bytes|vm_persistentqueue_(blocks|bytes)_dropped_total|vm_promscrape_scrapes_(total|failed_total)|vector_component_(sent|received|discarded)_events_total|vector_component_errors_total|vector_http_client_(errors|responses)_total|vector_buffer_(events|byte_size|discarded_events_total)"
             # The queue's directory on black; it says nothing the url does not.
             - action: labeldrop
               regex: path

@@ -101,10 +101,12 @@
     '';
   };
 
-  unit = description: script: {
+  # Requisite, not Requires: a backup runs only against stores that are up,
+  # and never starts one, which may be stopped for a restore.
+  unit = description: stores: script: {
     inherit description environment;
-    after = ["victoriametrics.service" "victorialogs.service" "network-online.target"];
-    requires = ["victoriametrics.service" "victorialogs.service"];
+    after = stores ++ ["network-online.target"];
+    requisite = stores;
     wants = ["network-online.target"];
     serviceConfig = {
       Type = "oneshot";
@@ -115,8 +117,9 @@
     };
   };
 in {
-  systemd.services.history-backup-victoriametrics = unit "Back up VictoriaMetrics to Azure Blob" backupMetrics;
-  systemd.services.history-backup-victorialogs = unit "Back up VictoriaLogs partitions to Azure Blob" backupLogs;
+  systemd.services.history-backup-victoriametrics = unit "Back up VictoriaMetrics to Azure Blob" ["victoriametrics.service"] backupMetrics;
+  # VictoriaMetrics too: the run records its success there.
+  systemd.services.history-backup-victorialogs = unit "Back up VictoriaLogs partitions to Azure Blob" ["victorialogs.service" "victoriametrics.service"] backupLogs;
 
   systemd.timers = {
     history-backup-victoriametrics = {
