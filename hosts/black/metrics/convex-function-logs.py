@@ -111,7 +111,9 @@ def post(vector: str, data: bytes) -> None:
 
 def batches(deployment: str, entries: list):
     """Encoded batches of at most SHIP_BATCH entries and BATCH_BYTES, with
-    the identity of each batch's last entry."""
+    the identity of each batch's last entry. An entry larger than BATCH_BYTES
+    goes alone, whole: it is at most MAX_RESPONSE_BYTES, which bounds memory
+    (BATCH_BYTES only keeps requests to Vector small in the common case)."""
     lines: list[bytes] = []
     size = 0
     tail = ""
