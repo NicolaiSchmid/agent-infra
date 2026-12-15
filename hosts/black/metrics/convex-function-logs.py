@@ -4,7 +4,8 @@ Long-polls the backend's /api/stream_function_logs on loopback, the
 endpoint `npx convex logs` reads, and posts every entry as one JSON line to
 Vector's local HTTP source, which ships it to the history host's
 VictoriaLogs. The cursor moves on only after Vector accepted the batch, and
-is kept in the state directory, so a restart resumes where it stopped. The
+is kept in the state directory, so a restart resumes where it stopped. A
+batch Vector refuses is retried on its own, never with the ones before it. The
 very first start begins at the current head, like `npx convex logs`, not
 with the backend's whole in-memory ring, and a backlog larger than
 MAX_RESPONSE_BYTES is skipped with a message in the journal: either would
@@ -80,7 +81,14 @@ def poll(backend: str, key: str, cursor: float) -> tuple[list, float]:
     return body["entries"], float(body["newCursor"])
 
 
+def post(vector: str, data: bytes) -> None:
+    req = urllib.request.Request(vector, data=data, method="POST", headers={"Content-Type": "application/x-ndjson"})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        res.read()
+
+
 def ship(vector: str, deployment: str, entries: list) -> None:
+    """Every batch until Vector takes it, so an accepted batch is never sent again."""
     for start in range(0, len(entries), SHIP_BATCH):
         lines = []
         for entry in entries[start:start + SHIP_BATCH]:
@@ -91,9 +99,31 @@ def ship(vector: str, deployment: str, entries: list) -> None:
             lines.append(json.dumps(entry, separators=(",", ":")))
         data = ("\n".join(lines) + "\n").encode()
         del lines
-        req = urllib.request.Request(vector, data=data, method="POST", headers={"Content-Type": "application/x-ndjson"})
-        with urllib.request.urlopen(req, timeout=30) as res:
-            res.read()
+        backoff = 1
+        while True:
+            try:
+                post(vector, data)
+                break
+            except (urllib.error.URLError, OSError) as error:
+                print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
+                time.sleep(backoff)
+                backoff = min(backoff * 2, BACKOFF_MAX_S)
+
+
+def failure(error: Exception) -> str:
+    # The reason only: no URL query and no header is ever printed.
+    return str(getattr(error, "code", None) or type(error).__name__)
+
+
+def step(backend: str, key: str, vector: str, deployment: str, state: str, cursor: float) -> float:
+    """One poll and its delivery; returns the cursor now on disk."""
+    entries, new_cursor = poll(backend, key, cursor)
+    if entries:
+        ship(vector, deployment, entries)
+    if new_cursor != cursor:
+        # Moved on only once it is on disk.
+        save_cursor(state, new_cursor)
+    return new_cursor
 
 
 def main() -> None:
@@ -101,22 +131,14 @@ def main() -> None:
     state = os.path.join(os.environ["STATE_DIRECTORY"], "cursor")
     key = read_key()
     cursor = load_cursor(state)
+    if cursor is None:
+        # First start: the head, in the backend's milliseconds.
+        cursor = time.time() * 1000
+        save_cursor(state, cursor)
     backoff = 1
     while True:
         try:
-            if cursor is None:
-                # First start: the head, in the backend's milliseconds.
-                save_cursor(state, time.time() * 1000)
-                cursor = load_cursor(state)
-            entries, new_cursor = poll(backend, key, cursor)
-            if entries:
-                ship(vector, deployment, entries)
-            del entries
-            if new_cursor != cursor:
-                # Moved on only once it is on disk: a failed write retries the
-                # same batch (Vector may get it twice), never skips it.
-                save_cursor(state, new_cursor)
-                cursor = new_cursor
+            cursor = step(backend, key, vector, deployment, state, cursor)
             backoff = 1
         except BacklogTooLarge:
             head = time.time() * 1000
@@ -129,10 +151,7 @@ def main() -> None:
             save_cursor(state, head)
             cursor = head
         except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
-            # The reason only: an HTTPError's URL holds no secret, but its
-            # headers are never printed.
-            reason = getattr(error, "code", None) or type(error).__name__
-            print(f"{deployment}: poll or ship failed ({reason}), retrying in {backoff} s", file=sys.stderr, flush=True)
+            print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_MAX_S)
 

@@ -22,6 +22,7 @@ in {
     (modulesPath + "/virtualisation/hyperv-guest.nix")
     ./disko.nix
     ./stores.nix
+    ./query.nix
     ./backup.nix
   ];
 

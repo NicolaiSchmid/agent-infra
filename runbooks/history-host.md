@@ -64,8 +64,9 @@ Nicolai's steps, in order. Nothing here has been applied.
      "nicolai-mac": "100.x.y.z"
    },
    "grants": [
-     // Agents read, black writes. Nothing else reaches the stores.
-     { "src": ["atlas", "nicolai-mac", "black"], "dst": ["tag:history"], "ip": ["tcp:8428", "tcp:9428"] },
+     // Agents read through the query port, black writes to the stores.
+     { "src": ["atlas", "nicolai-mac"], "dst": ["tag:history"], "ip": ["tcp:8427"] },
+     { "src": ["black"], "dst": ["tag:history"], "ip": ["tcp:8428", "tcp:9428"] },
      // Administration (Tailscale SSH needs the network grant too).
      { "src": ["autogroup:admin"], "dst": ["tag:history"], "ip": ["tcp:22"] }
    ],
@@ -146,7 +147,7 @@ Deleted blobs stay recoverable for 14 days. Check:
 
 ```sh
 ssh root@history 'systemctl list-timers "history-backup-*"; systemctl status history-backup-victoriametrics history-backup-victorialogs --no-pager | tail -20'
-curl -s http://history.takaya-buri.ts.net:8428/api/v1/query --data-urlencode \
+curl -s http://history.takaya-buri.ts.net:8427/api/v1/query --data-urlencode \
   'query=time() - last_over_time(history_backup_last_success_timestamp_seconds[30d])' \
   | jq '.data.result[] | [.metric.store, .value[1]]'
 ```

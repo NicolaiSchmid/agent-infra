@@ -2,6 +2,9 @@
 # configuration and by black's shippers (hosts/black/metrics.nix).
 {
   host = "history.takaya-buri.ts.net";
+  # Read-only queries for agents (query.nix); the store ports below are for
+  # black's writers only (tailnet policy, runbooks/history-host.md).
+  query = 8427;
   victoriametrics = 8428;
   victorialogs = 9428;
   # Backups (backup.nix), in the june repository's

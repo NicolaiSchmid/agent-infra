@@ -5,13 +5,15 @@ kept, for good, on the history host on Azure (`hosts/history`; setup and
 recovery in `runbooks/history-host.md`). Agents query it over the tailnet,
 from Atlas or the Mac:
 
-| Store | URL | Query language |
+| Store | Paths on `http://history.takaya-buri.ts.net:8427` | Query language |
 |---|---|---|
-| VictoriaMetrics | `http://history.takaya-buri.ts.net:8428` | PromQL with VictoriaMetrics' extensions (MetricsQL) |
-| VictoriaLogs | `http://history.takaya-buri.ts.net:9428` | LogsQL |
+| VictoriaMetrics | `/api/v1/query`, `/api/v1/query_range`, `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values`, `/api/v1/export`, `/api/v1/metadata`, `/api/v1/status/tsdb` | PromQL with VictoriaMetrics' extensions (MetricsQL) |
+| VictoriaLogs | `/select/logsql/...` | LogsQL |
 
-No UI, no public endpoint, no authentication beyond the tailnet policy:
-only Atlas, the Mac and black reach the host (`tag:history`). Decided by
+Port 8427 is read-only (vmauth passes only these paths, `hosts/history/query.nix`).
+No UI, no public endpoint, no authentication beyond the tailnet policy: only
+Atlas and the Mac reach the query port, and only black the stores' own
+ports, where it writes (`tag:history`). Decided by
 Nicolai Schmid on 2026-12-15.
 
 The status pager keeps scraping `https://metrics.modusservice.com/metrics`
@@ -70,7 +72,7 @@ it is `<identifier>` or `<identifier>: <error>`.
 ## Metrics: PromQL over HTTP
 
 ```sh
-vm=http://history.takaya-buri.ts.net:8428
+vm=http://history.takaya-buri.ts.net:8427
 
 # Is everything arriving?
 curl -s "$vm/api/v1/query" --data-urlencode 'query=up' | jq '.data.result[] | [.metric.job, .metric.deployment, .value[1]]'
@@ -107,7 +109,7 @@ at 5-minute steps.
 ## Logs: LogsQL over HTTP
 
 ```sh
-vl=http://history.takaya-buri.ts.net:9428
+vl=http://history.takaya-buri.ts.net:8427
 
 # June prod function errors in a window
 curl -s "$vl/select/logsql/query" --data-urlencode \
