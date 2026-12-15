@@ -134,9 +134,19 @@ series each (93,000 exported) peaked at 650 MiB resident while being
 scraped, 64 ms per backend scrape, nothing refused. So the collector gets
 896m (`GOMEMLIMIT` 720 MiB, memory limiter 720 MiB with a 144 MiB spike
 allowance: above 576 MiB it refuses a scrape rather than grow), the
-network sidecar 64m, nginx 32m, `metrics.slice` 1024M hard with no swap and
-75% of one CPU. At the expected size the collector should sit near 250 to
+network sidecar 64m, nginx 32m, `metrics.slice` 1280M hard with no swap and
+75% of one CPU, shared with the history shippers (vmagent 160M, Vector
+192M, the two function log pollers 48M each). At the expected size the collector should sit near 250 to
 300 MiB. All three are the first to go in a host-wide OOM.
+
+## History
+
+Everything this endpoint serves is also shipped every 15 seconds to the
+history host on Azure and kept indefinitely, together with black's logs
+(`hosts/black/history-shipping.nix`, `runbooks/observability.md`). The
+shippers' delivery counters are part of this endpoint, so the pager can
+alert when the history stops receiving (`runbooks/observability.md`,
+"Delivery").
 
 ## Setup
 

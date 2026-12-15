@@ -1,0 +1,125 @@
+# Nightly backups of both stores to Azure Blob in the same region (june
+# repository, infra/cloud/observability/azure: storage account and
+# container). Authenticated as the VM's managed identity, which holds Storage
+# Blob Data Contributor on that one container; the account accepts no shared
+# keys and only the VM's subnet, so there is no backup secret on the host.
+#
+# - VictoriaMetrics: vmbackup from an instant snapshot into
+#   victoriametrics/latest, incremental (only changed parts upload). On
+#   Sundays also a server-side copy into victoriametrics/weekly/<ISO week>;
+#   the eight newest weekly copies are kept.
+# - VictoriaLogs: one snapshot per day partition, synced with rclone into
+#   victorialogs/partitions/<YYYYMMDD>. A partition older than two days is
+#   finished: it is marked done and not uploaded again.
+# - Deleted blobs stay recoverable for 14 days (container soft delete).
+# - Each run records its finish in VictoriaMetrics as
+#   history_backup_last_success_timestamp_seconds{store=...}.
+# Restore: runbooks/history-host.md, "Restore".
+{
+  config,
+  pkgs,
+  ...
+}: let
+  ports = import ./ports.nix;
+  vm = config.services.victoriametrics.package;
+  vmUrl = "http://127.0.0.1:${toString ports.victoriametrics}";
+  vlUrl = "http://127.0.0.1:${toString ports.victorialogs}";
+  remote = ":azureblob:${ports.backupContainer}";
+  environment = {
+    # vmbackup: Azure's default credential chain, which on the VM is its
+    # managed identity.
+    AZURE_STORAGE_ACCOUNT_NAME = ports.storageAccount;
+    AZURE_USE_DEFAULT_CREDENTIAL = "true";
+    # rclone: the same identity (env_auth includes the managed identity).
+    RCLONE_AZUREBLOB_ACCOUNT = ports.storageAccount;
+    RCLONE_AZUREBLOB_ENV_AUTH = "true";
+    RCLONE_CONFIG = "/dev/null";
+  };
+  stamp = store: ''
+    curl -fsS --data-binary "history_backup_last_success_timestamp_seconds{store=\"${store}\"} $(date +%s)" \
+      ${vmUrl}/api/v1/import/prometheus
+  '';
+
+  backupMetrics = pkgs.writeShellApplication {
+    name = "history-backup-victoriametrics";
+    runtimeInputs = [vm pkgs.rclone pkgs.curl pkgs.coreutils];
+    text = ''
+      vmbackup \
+        -storageDataPath=/var/lib/private/victoriametrics \
+        -snapshot.createURL=${vmUrl}/snapshot/create \
+        -dst=azblob://${ports.backupContainer}/victoriametrics/latest
+      if [ "$(date +%u)" = 7 ]; then
+        week=$(date +%G-W%V)
+        vmbackup \
+          -storageDataPath=/var/lib/private/victoriametrics \
+          -snapshot.createURL=${vmUrl}/snapshot/create \
+          -origin=azblob://${ports.backupContainer}/victoriametrics/latest \
+          -dst="azblob://${ports.backupContainer}/victoriametrics/weekly/$week"
+        rclone lsf --dirs-only ${remote}/victoriametrics/weekly/ | sort -r | tail -n +9 |
+          while read -r old; do
+            rclone purge "${remote}/victoriametrics/weekly/$old"
+          done
+      fi
+      ${stamp "victoriametrics"}
+    '';
+  };
+
+  backupLogs = pkgs.writeShellApplication {
+    name = "history-backup-victorialogs";
+    runtimeInputs = [pkgs.rclone pkgs.curl pkgs.jq pkgs.coreutils];
+    text = ''
+      cutoff=$(date -u -d '2 days ago' +%Y%m%d)
+      done_list=$(rclone lsf ${remote}/victorialogs/done/ 2>/dev/null || true)
+      for dir in /var/lib/private/victorialogs/partitions/*/; do
+        [ -d "$dir" ] || continue
+        day=$(basename "$dir")
+        if [ "$day" -lt "$cutoff" ] && printf '%s\n' "$done_list" | grep -qx "$day"; then
+          continue
+        fi
+        snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
+        rclone sync --checksum "$snapshot" "${remote}/victorialogs/partitions/$day"
+        curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/delete?path=$snapshot" >/dev/null
+        if [ "$day" -lt "$cutoff" ]; then
+          rclone touch "${remote}/victorialogs/done/$day"
+        fi
+      done
+      ${stamp "victorialogs"}
+    '';
+  };
+
+  unit = description: script: {
+    inherit description environment;
+    after = ["victoriametrics.service" "victorialogs.service" "network-online.target"];
+    wants = ["network-online.target"];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${script}/bin/${script.name}";
+      Nice = 10;
+      IOSchedulingClass = "idle";
+      TimeoutStartSec = "6h";
+    };
+  };
+in {
+  systemd.services.history-backup-victoriametrics = unit "Back up VictoriaMetrics to Azure Blob" backupMetrics;
+  systemd.services.history-backup-victorialogs = unit "Back up VictoriaLogs partitions to Azure Blob" backupLogs;
+
+  systemd.timers = {
+    history-backup-victoriametrics = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnCalendar = "*-*-* 02:30 UTC";
+        Persistent = true;
+      };
+    };
+    history-backup-victorialogs = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnCalendar = "*-*-* 03:30 UTC";
+        Persistent = true;
+      };
+    };
+  };
+
+  # vmrestore and rclone for restores (runbooks/history-host.md, "Restore").
+  environment.systemPackages = [backupMetrics backupLogs vm pkgs.rclone];
+}

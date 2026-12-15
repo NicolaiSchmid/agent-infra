@@ -1,0 +1,255 @@
+# Ships everything black's metrics endpoint exposes, and black's logs, to the
+# history host on Azure (hosts/history; runbooks/observability.md). Both run
+# in metrics.slice (metrics.nix) with hard limits of their own, and buffer on
+# disk, bounded, while the history host is unreachable: black's disk is the
+# one thing they must not fill.
+#
+# Metrics: vmagent (the pinned VictoriaMetrics package) scrapes the
+# collector's own keyed endpoint on loopback, exactly what
+# metrics.modusservice.com serves after the label denylist and cardinality
+# guard, every 15 s, and remote-writes it to VictoriaMetrics. Not the
+# collector's own remote-write exporter: its write-ahead log has no size
+# bound. It also ships its own and Vector's metrics.
+#
+# Logs: Vector reads the journal, every Docker container's output, and the
+# function logs of June's and the gateway's production Convex backends,
+# which a small poller per deployment (metrics/convex-function-logs.py) takes
+# from the backend's log stream with its admin key. The keys stay on black:
+# systemd hands each poller its key as a credential, and the poller sends it
+# only to its backend on loopback. Logs can carry client content; they go
+# only to the history host (a § 203 provider), never to the public metrics
+# endpoint.
+#
+# Delivery counters for the pager (vmagent's and Vector's) reach
+# metrics.modusservice.com through the collector (metrics/otelcol.yaml,
+# prometheus/shippers); names in runbooks/observability.md.
+{stateDir}: {
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  history = import ./../history/ports.nix;
+  inherit (import ./convex/deployments.nix) deployments;
+  ports = {
+    # The collector's keyed endpoint (metrics.nix), loopback.
+    collector = 13300;
+    # Vector's HTTP source for the pollers, loopback.
+    vectorIngest = 13303;
+    # Vector's and vmagent's own metrics; the collector reads them from its
+    # container through host-gateway, so they listen beyond loopback and the
+    # firewall admits them from the metrics0 bridge only.
+    vectorMetrics = 13304;
+    vmagent = 13305;
+  };
+  # Bounded disk buffers on black's root disk (96 % full on 2026-12-15).
+  metricsBufferBytes = "2GiB";
+  logsBufferBytes = 2 * 1024 * 1024 * 1024;
+  shipped = ["june-prod" "modus-gateway-prod"];
+
+  keyFile = "${stateDir}/metrics/key/token";
+  vmagentKey = "/run/credentials/vmagent-history.service/metrics-key";
+  scrapeConfig = (pkgs.formats.yaml {}).generate "vmagent-scrape.yaml" {
+    global.scrape_interval = "15s";
+    scrape_configs = [
+      {
+        job_name = "black";
+        # Keep the collector's own job, instance and deployment labels.
+        honor_labels = true;
+        static_configs = [{targets = ["127.0.0.1:${toString ports.collector}"];}];
+        authorization.credentials_file = vmagentKey;
+        scrape_timeout = "12s";
+      }
+      {
+        job_name = "shippers";
+        static_configs = [
+          {
+            targets = ["127.0.0.1:${toString ports.vmagent}"];
+            labels.shipper = "vmagent";
+          }
+          {
+            targets = ["127.0.0.1:${toString ports.vectorMetrics}"];
+            labels.shipper = "vector";
+          }
+        ];
+      }
+    ];
+  };
+
+  poller = pkgs.writers.writePython3Bin "convex-function-logs" {
+    flakeIgnore = ["E501"];
+  } (builtins.readFile ./metrics/convex-function-logs.py);
+
+  pollerService = name: {
+    "convex-function-logs-${name}" = {
+      description = "Ship ${name}'s Convex function logs to the history host";
+      wantedBy = ["multi-user.target"];
+      after = ["convex-${name}.service" "vector.service"];
+      serviceConfig = {
+        ExecStart = "${poller}/bin/convex-function-logs ${name} http://127.0.0.1:${toString deployments.${name}.cloudPort} http://127.0.0.1:${toString ports.vectorIngest}/";
+        LoadCredential = "admin-key:${stateDir}/secrets/convex-${name}-admin-key";
+        DynamicUser = true;
+        StateDirectory = "convex-function-logs-${name}";
+        Restart = "always";
+        RestartSec = 10;
+        Slice = "metrics.slice";
+        MemoryMax = "48M";
+        CPUQuota = "10%";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        RestrictAddressFamilies = ["AF_INET" "AF_INET6"];
+      };
+    };
+  };
+in {
+  services.vector = {
+    enable = true;
+    journaldAccess = false;
+    settings = {
+      data_dir = "/var/lib/vector";
+      sources = {
+        journald = {
+          type = "journald";
+          # First start: from now, not the 1.5 GB already in the journal.
+          # After that the checkpoint in data_dir resumes.
+          since_now = true;
+        };
+        docker = {
+          type = "docker_logs";
+          docker_host = "unix:///run/docker.sock";
+        };
+        convex = {
+          type = "http_server";
+          address = "127.0.0.1:${toString ports.vectorIngest}";
+          decoding.codec = "json";
+          framing.method = "newline_delimited";
+        };
+        vector_metrics.type = "internal_metrics";
+      };
+      transforms = {
+        journald_shaped = {
+          type = "remap";
+          inputs = ["journald"];
+          source = ''
+            .host = "black"
+            .source = "journald"
+            .stream = .SYSLOG_IDENTIFIER || ._SYSTEMD_UNIT || "kernel"
+          '';
+        };
+        docker_shaped = {
+          type = "remap";
+          inputs = ["docker"];
+          source = ''
+            .host = "black"
+            .source = "docker"
+            .output = .stream
+            .stream = .container_name
+            .compose_project = .label."com.docker.compose.project"
+            .compose_service = .label."com.docker.compose.service"
+            del(.label)
+          '';
+        };
+        convex_shaped = {
+          type = "remap";
+          inputs = ["convex"];
+          source = ''
+            .host = "black"
+            .source = "convex-function"
+            .stream = .deployment
+            seconds = to_float(.convexTimestamp) ?? 0.0
+            if seconds > 0 {
+              .timestamp = from_unix_timestamp!(to_int(seconds * 1000), unit: "milliseconds")
+            }
+            del(.convexTimestamp)
+            .message = string(.identifier) ?? "function"
+            if is_string(.error) { .message = .message + ": " + string!(.error) }
+          '';
+        };
+      };
+      sinks = {
+        history = {
+          type = "elasticsearch";
+          inputs = ["journald_shaped" "docker_shaped" "convex_shaped"];
+          endpoints = ["http://${history.host}:${toString history.victorialogs}/insert/elasticsearch/"];
+          api_version = "v8";
+          compression = "gzip";
+          healthcheck.enabled = false;
+          query = {
+            _msg_field = "message";
+            _time_field = "timestamp";
+            _stream_fields = "host,source,stream";
+          };
+          # Full: the newest events are dropped and counted
+          # (vector_buffer_discarded_events_total), the sources keep reading.
+          buffer = {
+            type = "disk";
+            max_size = logsBufferBytes;
+            when_full = "drop_newest";
+          };
+        };
+        metrics = {
+          type = "prometheus_exporter";
+          inputs = ["vector_metrics"];
+          address = "0.0.0.0:${toString ports.vectorMetrics}";
+        };
+      };
+    };
+  };
+
+  systemd.services =
+    {
+      vector.serviceConfig = {
+        # The journal, and Docker's socket for container output (root-equivalent;
+        # Vector only reads logs through it).
+        SupplementaryGroups = ["systemd-journal" "docker"];
+        Slice = "metrics.slice";
+        MemoryMax = "192M";
+        CPUQuota = "25%";
+      };
+
+      vmagent-history = {
+        description = "Ship black's metrics to the history host";
+        wantedBy = ["multi-user.target"];
+        after = ["black-metrics.service" "network-online.target"];
+        wants = ["network-online.target"];
+        serviceConfig = {
+          ExecStart = lib.escapeShellArgs [
+            "${pkgs.victoriametrics}/bin/vmagent"
+            "-httpListenAddr=:${toString ports.vmagent}"
+            "-promscrape.config=${scrapeConfig}"
+            "-remoteWrite.url=http://${history.host}:${toString history.victoriametrics}/api/v1/write"
+            "-remoteWrite.tmpDataPath=/var/lib/vmagent-history"
+            "-remoteWrite.maxDiskUsagePerURL=${metricsBufferBytes}"
+            # Measured on 2026-12-15 against 46,800 series: about 60 MB
+            # steady and a 124 MB peak with these, 199 MB without.
+            "-promscrape.streamParse"
+            "-promscrape.noStaleMarkers"
+            "-memory.allowedBytes=64MiB"
+            "-loggerLevel=WARN"
+          ];
+          Environment = "GOMEMLIMIT=100MiB";
+          LoadCredential = "metrics-key:${keyFile}";
+          DynamicUser = true;
+          StateDirectory = "vmagent-history";
+          Restart = "always";
+          RestartSec = 10;
+          Slice = "metrics.slice";
+          MemoryMax = "160M";
+          CPUQuota = "25%";
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+        };
+      };
+    }
+    // lib.mergeAttrsList (map pollerService shipped);
+
+  networking.firewall = {
+    tailnetRefusedTCPPorts = map toString [ports.vectorMetrics ports.vmagent];
+    extraCommands = ''
+      ip46tables -I nixos-fw -i metrics0 -p tcp -m multiport --dports ${toString ports.vectorMetrics},${toString ports.vmagent} -j nixos-fw-accept
+    '';
+  };
+}

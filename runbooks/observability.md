@@ -1,0 +1,163 @@
+# Observability: querying black's history
+
+Every metric black's collector exposes and every log line black writes are
+kept, for good, on the history host on Azure (`hosts/history`; setup and
+recovery in `runbooks/history-host.md`). Agents query it over the tailnet,
+from Atlas or the Mac:
+
+| Store | URL | Query language |
+|---|---|---|
+| VictoriaMetrics | `http://history.takaya-buri.ts.net:8428` | PromQL with VictoriaMetrics' extensions (MetricsQL) |
+| VictoriaLogs | `http://history.takaya-buri.ts.net:9428` | LogsQL |
+
+No UI, no public endpoint, no authentication beyond the tailnet policy:
+only Atlas, the Mac and black reach the host (`tag:history`). Decided by
+Nicolai Schmid on 2026-12-15.
+
+The status pager keeps scraping `https://metrics.modusservice.com/metrics`
+for alerts (`runbooks/black-metrics.md`); that endpoint has metrics only,
+never logs. Logs can contain client content: raw error objects and function
+log lines echo what a function received. They stay on black and the history
+host (Microsoft, a § 203 provider) and never go to Cloudflare or any other
+service; do not paste them into tickets, PRs or chats outside MODUS.
+
+## How data gets there
+
+| What | From | Shipper on black | Delay |
+|---|---|---|---|
+| Metrics | the collector's keyed endpoint, after its label denylist and cardinality guard | vmagent, every 15 s, remote write | seconds |
+| Shipper metrics | vmagent and Vector themselves | vmagent | seconds |
+| Journal | every unit on black | Vector | seconds |
+| Container output | every Docker container on black (Convex backends, Garage, Traefik, executor and data databases, messages) | Vector | seconds |
+| Convex function logs | `/api/stream_function_logs` of `june-prod` and `modus-gateway-prod` | one poller per deployment, through Vector | seconds |
+
+While the history host is unreachable, vmagent and Vector buffer on black's
+disk, up to 2 GiB each, and send the backlog when it is back. Beyond that
+they drop the newest data and count it (delivery counters, below).
+`hosts/black/history-shipping.nix` has the details.
+
+## Label conventions
+
+**Metrics** carry the same names and labels as metrics.modusservice.com
+(`runbooks/black-metrics.md`, "What is exposed"):
+
+- `deployment`: `june-prod`, `modus-gateway-prod` for Convex; `black` for
+  the host, the collector and the shippers.
+- `job`: `convex`, `hostnet`, `otelcol`, the collector's host metrics, or
+  `shippers`; `shipper`: `vmagent` or `vector`.
+- Convex histograms are `<name>_vmbucket{vmrange="<lo>...<hi>"}`,
+  `<name>_vmsum`, `<name>_vmcount`; counters and histograms are stored as
+  gauges holding cumulative values. `rate()` and `increase()` work on them
+  and treat a backend restart as a reset. MetricsQL's `histogram_quantile`
+  reads `vmrange` buckets directly.
+- `history_backup_last_success_timestamp_seconds{store}`: when the nightly
+  backup of each store last finished.
+
+**Logs** have three stream fields, so a query that names them is fast:
+
+| `source` | `stream` | Fields worth knowing |
+|---|---|---|
+| `journald` | the syslog identifier or unit (`sshd`, `convex-june-prod.service`, `kernel`) | `_SYSTEMD_UNIT`, `PRIORITY`, `_PID` |
+| `docker` | the container name (`convex-june-prod-backend-1`) | `compose_project`, `compose_service`, `output` (`stdout` or `stderr`) |
+| `convex-function` | the deployment (`june-prod`) | `identifier` (module:function), `udfType`, `kind` (`Completion`, `Progress`), `error`, `logLines`, `executionTime`, `requestId`, `executionId`, `cachedResult`, `caller` |
+
+`host` is always `black`. `_msg` is the log line; for Convex function logs
+it is `<identifier>` or `<identifier>: <error>`.
+
+## Metrics: PromQL over HTTP
+
+```sh
+vm=http://history.takaya-buri.ts.net:8428
+
+# Is everything arriving?
+curl -s "$vm/api/v1/query" --data-urlencode 'query=up' | jq '.data.result[] | [.metric.job, .metric.deployment, .value[1]]'
+
+# p95 function latency per function type, June prod, last hour, 5-minute steps
+curl -s "$vm/api/v1/query_range" \
+  --data-urlencode 'query=histogram_quantile(0.95, sum by (vmrange, udf_type) (rate(udf_service_request_seconds_vmbucket{deployment="june-prod"}[5m])))' \
+  --data-urlencode "start=$(date -d '1 hour ago' +%s)" --data-urlencode "end=$(date +%s)" --data-urlencode step=5m \
+  | jq '.data.result[] | {udf_type: .metric.udf_type, values: [.values[][1]]}'
+
+# Failed function runs per type in a window (status: success, error,
+# developer_error, canceled)
+curl -s "$vm/api/v1/query" \
+  --data-urlencode 'query=sum by (udf_type, status) (increase(udf_service_request_seconds_vmcount{deployment="june-prod", status!="success"}[1h]))' \
+  --data-urlencode "time=2026-12-15T14:00:00Z"
+
+# Commit latency to SQLite, p99, both deployments
+curl -s "$vm/api/v1/query" --data-urlencode \
+  'query=histogram_quantile(0.99, sum by (vmrange, deployment) (rate(database_commit_seconds_vmbucket[10m])))'
+
+# black: CPU iowait share and load
+curl -s "$vm/api/v1/query" --data-urlencode \
+  'query=sum(rate(system_cpu_time_seconds_total{state="wait"}[5m])) / sum(rate(system_cpu_time_seconds_total[5m]))'
+
+# Which metrics exist, and their labels
+curl -s "$vm/api/v1/label/__name__/values" | jq -r '.data[]' | grep '^udf_'
+curl -s "$vm/api/v1/series" --data-urlencode 'match[]=http_handle_duration_seconds_vmcount{deployment="june-prod"}' | jq '.data[0]'
+```
+
+`time` and `start`/`end` take Unix seconds or RFC 3339. Queries run up to 5
+minutes and return up to 100,000 points per series, enough for a year at
+5-minute steps.
+
+## Logs: LogsQL over HTTP
+
+```sh
+vl=http://history.takaya-buri.ts.net:9428
+
+# June prod function errors in a window
+curl -s "$vl/select/logsql/query" --data-urlencode \
+  'query=_time:[2026-12-15T14:00:00Z, 2026-12-15T15:00:00Z] {source="convex-function", stream="june-prod"} error:*' \
+  | jq -c '{t: ._time, fn: .identifier, error: .error}'
+
+# Everything from one deployment's backend container around a moment
+curl -s "$vl/select/logsql/query" --data-urlencode \
+  'query=_time:[2026-12-15T14:02:00Z, 2026-12-15T14:08:00Z] {source="docker", stream="convex-june-prod-backend-1"} | sort by (_time)' \
+  | jq -r '[._time, ._msg] | @tsv'
+
+# One request across function logs (requestId from a log line or an error)
+curl -s "$vl/select/logsql/query" --data-urlencode 'query=_time:1d requestId:"<request id>"'
+
+# Error counts per function per hour, last day
+curl -s "$vl/select/logsql/query" --data-urlencode \
+  'query=_time:1d {source="convex-function", stream="june-prod"} error:* | stats by (_time:1h, identifier) count() errors'
+
+# Kernel and OOM messages on black
+curl -s "$vl/select/logsql/query" --data-urlencode 'query=_time:7d {source="journald"} "Out of memory" OR oom-kill'
+
+# What is there
+curl -s "$vl/select/logsql/streams" --data-urlencode 'query=_time:1d *'
+curl -s "$vl/select/logsql/field_names" --data-urlencode 'query=_time:1h {source="convex-function"}'
+```
+
+Always bound `_time`: a query without it scans the whole history. Add
+`| limit 100` while exploring.
+
+## Delivery: is the history still receiving?
+
+The pager reads these from metrics.modusservice.com (they are also in the
+history itself, in full). Labels: `deployment="black"`, `job="shippers"`,
+`shipper="vmagent"` or `"vector"`.
+
+| Path | Sent | Failed | Backlog | Lost |
+|---|---|---|---|---|
+| Metrics (vmagent) | `vmagent_remotewrite_requests_total{status_code="2XX"}`, `vmagent_remotewrite_rows_pushed_after_relabel_total`, `vmagent_remotewrite_bytes_sent_total` | `vmagent_remotewrite_errors_total`, `vmagent_remotewrite_requests_total{status_code!="2XX"}`, `vmagent_remotewrite_retries_count_total`; reading the collector: `vm_promscrape_scrapes_failed_total` | `vmagent_remotewrite_pending_data_bytes` | `vmagent_remotewrite_packets_dropped_total`, `vmagent_remotewrite_samples_dropped_total` |
+| Logs (Vector) | `vector_component_sent_events_total{component_id="history"}` | `vector_http_client_errors_total{component_id="history"}` (`error_kind`), `vector_http_client_responses_total{component_id="history", status!="200"}`, `vector_component_errors_total{component_id="history"}` | `vector_buffer_events{component_id="history"}`, `vector_buffer_byte_size{component_id="history"}` | `vector_buffer_discarded_events_total{component_id="history"}` |
+| Function logs into Vector | `vector_component_received_events_total{component_id="convex"}` | the pollers' journal (`stream:convex-function-logs-*` in the history, or `journalctl -u 'convex-function-logs-*'` on black) | | |
+
+Error and loss counters appear after their first event. `up{job="shippers"}`
+is 0 when the collector cannot read a shipper.
+
+## Azure Monitor later
+
+Azure Monitor metrics of the Azure OpenAI deployments (requests, latency,
+tokens, throttling) are not collected yet. They belong on the history host,
+not on black: an exporter there (for example
+`webdevops/azure-metrics-exporter`) authenticated as the VM's managed
+identity with Monitoring Reader on the AI account (june repository,
+`infra/cloud/llm/azure`), scraped by a small vmagent on the history host
+that writes to its local VictoriaMetrics with `deployment="azure-openai"`.
+That is one new module, `hosts/history/azure-monitor.nix`, imported from
+`hosts/history/configuration.nix`, plus the role assignment in the june
+repository's `infra/cloud/observability/azure`. Nothing on black changes.

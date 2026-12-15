@@ -1,0 +1,198 @@
+# History host (Azure)
+
+`history` keeps black's metrics (VictoriaMetrics) and logs (VictoriaLogs)
+indefinitely, for agents to query over the tailnet
+(`runbooks/observability.md`). Decided by Nicolai Schmid on 2026-12-15: full
+history of all metrics and logs, on a rented Azure VM, not on black, read
+only by agents.
+
+| Part | Where |
+|---|---|
+| Azure resources (VM, disks, network, backup storage) | june repository, `infra/cloud/observability/azure` (OpenTofu) |
+| NixOS | `hosts/history/` here, installed with nixos-anywhere like black |
+| Shipping from black | `hosts/black/history-shipping.nix` |
+| Ports, tailnet name, backup account | `hosts/history/ports.nix` |
+
+## Size and cost
+
+Standard_B2als_v2 (2 vCPU burstable, 4 GiB, no temporary disk) in
+`germanywestcentral`. List prices on 2026-12-15 (Azure retail prices API,
+USD, pay as you go):
+
+| Item | Per month |
+|---|---|
+| VM Standard_B2als_v2 (USD 0.0432/h) | 31.54 |
+| OS disk, Standard SSD E4, 32 GiB | 2.40 |
+| Data disk, Standard SSD E10, 128 GiB | 9.60 |
+| Disk transactions (USD 0.002 per 10,000, est. 10 to 30 IOPS) | 5 to 16 |
+| Static public IPv4 (USD 0.005/h) | 3.65 |
+| Blob backups, hot LRS (latest plus 8 weekly copies) | under 1, about 3 after a year |
+| **Total** | **about 53 to 63** |
+
+A one-year reserved instance takes the VM to roughly USD 20. Why this size:
+VictoriaMetrics needs about 1 KB of memory per active series and
+VictoriaLogs little, so 30,000 series and a year of logs fit in under 1 GiB;
+the rest is headroom for agents' year-long range queries. The 1 GiB
+B2ats_v2 (USD 7.88) would run out of memory on those. Sweden Central is about
+10 % cheaper; the default stays in Germany for § 203 clients and can be
+changed with the stack's `location` variable before the first apply.
+
+Disk growth, from the expected series count (`runbooks/black-metrics.md`)
+at about 1 byte per sample after compression: 2,000 samples per second,
+about 170 MB a day, 60 GB a year; logs add an estimated 20 to 50 MB a day.
+128 GiB lasts about a year. Grow it before 80 % (below).
+
+## Install
+
+Nicolai's steps, in order. Nothing here has been applied.
+
+1. **Azure resources.** In the june repository, `nix develop ./infra#cloud`,
+   then in a private copy of `infra/cloud/observability/azure` (its
+   `docs/infrastructure/observability-history-host.md` has the commands):
+   register the providers, fill `terraform.tfvars` from the example with
+   the admin key and the egress address of the installing machine
+   (`curl -s ifconfig.me` on Atlas), `tofu init`, `tofu plan`, `tofu apply`.
+   Note the `public_ip` output.
+2. **Tailnet policy.** In the Tailscale admin console, add the tag and the
+   rules (fill in the tailnet addresses):
+
+   ```jsonc
+   "tagOwners": { "tag:history": ["autogroup:admin"] },
+   "hosts": {
+     "atlas": "100.x.y.z",
+     "black": "100.x.y.z",
+     "nicolai-mac": "100.x.y.z"
+   },
+   "grants": [
+     // Agents read, black writes. Nothing else reaches the stores.
+     { "src": ["atlas", "nicolai-mac", "black"], "dst": ["tag:history"], "ip": ["tcp:8428", "tcp:9428"] }
+   ],
+   "ssh": [
+     { "action": "accept", "src": ["autogroup:admin"], "dst": ["tag:history"], "users": ["root"] }
+   ]
+   ```
+
+   If the policy still has an allow-all rule, `tag:history` is reachable by
+   every device until that rule is narrowed. The host itself needs no
+   outgoing tailnet access.
+3. **Auth key.** Create a one-off, pre-authorized auth key with the tag
+   `tag:history` (Settings → Keys).
+4. **Disk paths.** Check the two disks' paths in the install image; they
+   must match `hosts/history/disko.nix`:
+
+   ```sh
+   ssh install@<public_ip> 'ls -l /dev/disk/by-path/ | grep -E "f8b3781[ab]"; lsblk'
+   ```
+
+   The OS disk is on controller `f8b3781a…` lun 0, the data disk on
+   `f8b3781b…` lun 0. If the paths differ, change `disko.nix` before
+   installing: a wrong data disk path formats the wrong disk.
+5. **NixOS.** From Atlas, at the agent-infra revision to install:
+
+   ```sh
+   nix run github:nix-community/nixos-anywhere -- \
+     --flake github:NicolaiSchmid/agent-infra/<rev>#history \
+     --target-host install@<public_ip>
+   ```
+
+   The Ubuntu image's `install` user has passwordless sudo, which
+   nixos-anywhere uses. After the reboot, root logs in with the admin key
+   (`ssh -i ~/.ssh/agent/black_admin root@<public_ip>`).
+6. **Join the tailnet**, without the key appearing in shell history or the
+   process list:
+
+   ```sh
+   read -rs key && printf '%s' "$key" | ssh -i ~/.ssh/agent/black_admin root@<public_ip> \
+     'umask 077; cat > /run/ts-key; tailscale up --auth-key=file:/run/ts-key --ssh --hostname=history --advertise-tags=tag:history; rm /run/ts-key'
+   ```
+
+7. **Close SSH.** Set `install_ssh_source_cidrs = []` in the stack's
+   variables and apply again. From now on the host is reached only over the
+   tailnet (`ssh root@history`).
+8. **Switch black** to the same agent-infra revision, which starts the
+   shippers (`runbooks/black-metrics.md`, "Deploy"):
+
+   ```sh
+   ssh root@black "nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra/<rev>#black"
+   ```
+
+9. **Verify** (`runbooks/observability.md`): `up` has the black series, a
+   LogsQL query for `_time:5m {source="journald"}` returns lines, and the
+   delivery counters rise.
+
+Later changes to the host:
+
+```sh
+nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra/<rev>#history \
+  --target-host root@history --build-host localhost
+```
+
+Build on Atlas, not on the 4 GiB host.
+
+## Backups
+
+Nightly, `hosts/history/backup.nix`, into the container `history-backups`
+of the storage account `modushistorybackup` (same region), as the VM's
+managed identity:
+
+| Store | When (UTC) | Where in the container |
+|---|---|---|
+| VictoriaMetrics | 02:30 | `victoriametrics/latest` (incremental), Sundays also `victoriametrics/weekly/<ISO week>` (8 kept) |
+| VictoriaLogs | 03:30 | `victorialogs/partitions/<YYYYMMDD>`; finished days listed in `victorialogs/done/` |
+
+Deleted blobs stay recoverable for 14 days. Check:
+
+```sh
+ssh root@history 'systemctl list-timers "history-backup-*"; systemctl status history-backup-victoriametrics history-backup-victorialogs --no-pager | tail -20'
+curl -s http://history.takaya-buri.ts.net:8428/api/v1/query \
+  --data-urlencode 'query=time() - history_backup_last_success_timestamp_seconds'
+```
+
+Both values must stay under 90,000 seconds.
+
+## Restore
+
+On a new or repaired host, with the stores' data directories empty. The
+managed identity of a replacement VM needs the role assignment first
+(apply the stack).
+
+VictoriaMetrics (from `latest`, or a weekly copy):
+
+```sh
+ssh root@history
+systemctl stop victoriametrics
+export AZURE_STORAGE_ACCOUNT_NAME=modushistorybackup AZURE_USE_DEFAULT_CREDENTIAL=true
+vmrestore -src=azblob://history-backups/victoriametrics/latest \
+  -storageDataPath=/var/lib/private/victoriametrics
+systemctl start victoriametrics
+```
+
+VictoriaLogs, one day partition at a time (all of them on a new host):
+
+```sh
+export RCLONE_AZUREBLOB_ACCOUNT=modushistorybackup RCLONE_AZUREBLOB_ENV_AUTH=true RCLONE_CONFIG=/dev/null
+systemctl stop victorialogs
+for day in $(rclone lsf --dirs-only :azureblob:history-backups/victorialogs/partitions/ | tr -d /); do
+  rclone sync ":azureblob:history-backups/victorialogs/partitions/$day" "/var/lib/private/victorialogs/partitions/$day"
+done
+systemctl start victorialogs
+```
+
+For a single day on a running host, detach it first
+(`curl -X POST 'http://127.0.0.1:9428/internal/partition/detach?name=<YYYYMMDD>'`),
+sync it, then attach it (`/internal/partition/attach?name=<YYYYMMDD>`).
+
+## Grow the data disk
+
+1. Raise `data_disk_gb` in the stack and apply. Azure grows a Standard SSD
+   while it is attached.
+2. On the host, grow the partition and the file system, online:
+
+   ```sh
+   ssh root@history
+   disk=$(readlink -f /dev/disk/by-path/acpi-VMBUS:00-vmbus-f8b3781b1e824818a1c363d806ec15bb-lun-0)
+   echo 1 > "/sys/class/block/${disk##*/}/device/rescan"
+   growpart "$disk" 1
+   resize2fs "${disk}1"
+   df -h /data
+   ```

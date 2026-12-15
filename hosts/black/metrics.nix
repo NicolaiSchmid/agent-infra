@@ -11,11 +11,13 @@
 # - The key: <stateDir>/metrics/key/token, generated once (64 hex
 #   characters), readable only by root and the collector's user;
 #   `black-metrics-key` prints it for the checker's BLACK_METRICS_KEY.
-# - metrics.slice, outside client-data.slice: a hard ceiling of its own
-#   (the collector's 896m, the network sidecar's 64m and nginx's 32m, plus a
-#   little), so the collector cannot add to the Convex backends' memory
-#   pressure. Sizing: runbooks/black-metrics.md, "Series count and
-#   resources".
+# - metrics.slice, outside client-data.slice: a hard ceiling of its own, so
+#   the collector cannot add to the Convex backends' memory pressure. Shared
+#   with the history shippers (history-shipping.nix). Each part has its own
+#   limit (collector 896m, network sidecar 64m, nginx 32m, vmagent 160M,
+#   Vector 192M, two log pollers 48M each); measured use is far below their
+#   sum, so the slice sits under it. Sizing: runbooks/black-metrics.md,
+#   "Series count and resources".
 # - Port 13302: the network sidecar in the host's namespace
 #   (metrics/otelcol-hostnet.yaml), accepted only from the project's
 #   metrics0 bridge and refused on the tailnet.
@@ -58,8 +60,8 @@ in {
   systemd.slices.metrics = {
     description = "Metrics collector for the status checker";
     sliceConfig = {
-      MemoryMax = "1024M";
-      MemoryHigh = "1024M";
+      MemoryMax = "1280M";
+      MemoryHigh = "1280M";
       MemorySwapMax = "0";
       CPUQuota = "75%";
       CPUWeight = 10;
