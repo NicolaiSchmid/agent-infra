@@ -5,8 +5,10 @@ endpoint `npx convex logs` reads, and posts every entry as one JSON line to
 Vector's local HTTP source, which ships it to the history host's
 VictoriaLogs. The cursor moves on only after Vector accepted the batch, and
 is kept in the state directory with the last entry of the current poll
-Vector accepted, so neither a refused batch nor a restart sends an accepted
-entry again. The
+Vector acknowledged, so a refused batch or a restart does not resend what
+was acknowledged. Delivery is at least once: a batch Vector took whose
+acknowledgement was lost (a timeout, a restart in between) is sent again.
+Queries count distinct executionId values (runbooks/observability.md). The
 very first start begins at the current head, like `npx convex logs`, not
 with the backend's whole in-memory ring, and a backlog larger than
 MAX_RESPONSE_BYTES is skipped with a message in the journal: either would
@@ -131,8 +133,8 @@ def batches(deployment: str, entries: list):
 
 
 def ship(vector: str, deployment: str, entries: list, state: str, cursor: float) -> None:
-    """Every batch until Vector takes it, recording the last entry after each,
-    so an accepted batch is not sent again, not even after a restart."""
+    """Every batch until Vector acknowledges it, recording the last entry
+    after each, so an acknowledged batch is not sent again."""
     for data, count, last in batches(deployment, entries):
         backoff = 1
         while True:

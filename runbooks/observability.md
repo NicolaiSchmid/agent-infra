@@ -41,6 +41,10 @@ start of a long outage is missing; Vector drops the **newest** logs, so its
 end is missing.
 `hosts/black/history-shipping.nix` has the details.
 
+Function logs are delivered at least once: in the rare case that Vector
+took a batch but the poller missed the acknowledgement, the batch arrives
+twice. Count `executionId` values (`count_uniq`), not lines.
+
 One gap: Vector reads container output from Docker as it happens and keeps
 no position, so output written while Vector itself is down (a switch, a
 restart) is not shipped. Docker still keeps it on black (5 files of 20 MB
@@ -130,9 +134,10 @@ curl -s "$vl/select/logsql/query" --data-urlencode \
 # One request across function logs (requestId from a log line or an error)
 curl -s "$vl/select/logsql/query" --data-urlencode 'query=_time:1d requestId:"<request id>"'
 
-# Error counts per function per hour, last day
+# Error counts per function per hour, last day (distinct executions:
+# function logs are delivered at least once, so count executionId, not lines)
 curl -s "$vl/select/logsql/query" --data-urlencode \
-  'query=_time:1d {source="convex-function", stream="june-prod"} error:* | stats by (_time:1h, identifier) count() errors'
+  'query=_time:1d {source="convex-function", stream="june-prod"} kind:Completion error:* | stats by (_time:1h, identifier) count_uniq(executionId) errors'
 
 # Kernel and OOM messages on black
 curl -s "$vl/select/logsql/query" --data-urlencode 'query=_time:7d {source="journald"} "Out of memory" OR oom-kill'
