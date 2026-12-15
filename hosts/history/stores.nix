@@ -5,11 +5,19 @@
 # the gate, and the firewall admits their ports on tailscale0 only.
 #
 # The NixOS modules run both with DynamicUser, so their state lives in
-# /var/lib/private/<name>, which is the data disk's mount point (disko.nix).
+# /var/lib/private/<name>, which is the data disk's mount point.
 _: let
   ports = import ./ports.nix;
 in {
-  # The data disk's root; systemd wants this directory private.
+  # The data disk (one ext4 partition labelled history-data, formatted once
+  # at installation, never by disko; disko.nix). Growing it: an Azure resize,
+  # `growpart`, an online `resize2fs` (runbooks/history-host.md).
+  fileSystems."/var/lib/private" = {
+    device = "/dev/disk/by-label/history-data";
+    fsType = "ext4";
+    options = ["noatime"];
+  };
+  # systemd wants this directory private.
   systemd.tmpfiles.rules = ["d /var/lib/private 0700 root root -"];
 
   services.victoriametrics = {

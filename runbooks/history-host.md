@@ -80,16 +80,23 @@ Nicolai's steps, in order. Nothing here has been applied.
    outgoing tailnet access.
 3. **Auth key.** Create a one-off, pre-authorized auth key with the tag
    `tag:history` (Settings → Keys).
-4. **Disk paths.** Check the two disks' paths in the install image; they
-   must match `hosts/history/disko.nix`:
+4. **Disks.** In the Ubuntu install image (Azure's udev rules name the
+   disks there), check that the OS disk is `/dev/disk/azure/scsi0/lun0`
+   (VMBus controller `f8b3781a…`, as in `hosts/history/disko.nix`) and the
+   data disk `/dev/disk/azure/scsi1/lun0`. Then format the data disk, once,
+   and only if it is empty:
 
    ```sh
-   ssh install@<public_ip> 'ls -l /dev/disk/by-path/ | grep -E "f8b3781[ab]"; lsblk'
+   ssh install@<public_ip> 'ls -l /dev/disk/azure/ /dev/disk/azure/scsi1/; lsblk -f'
+   ssh install@<public_ip> 'd=/dev/disk/azure/scsi1/lun0
+     if sudo blkid "$d" "${d}-part1" >/dev/null 2>&1; then echo "not empty: stop"; exit 1; fi
+     sudo parted -s "$d" mklabel gpt mkpart history-data ext4 0% 100%
+     sudo udevadm settle
+     sudo mkfs.ext4 -L history-data "${d}-part1"'
    ```
 
-   The OS disk is on controller `f8b3781a…` lun 0, the data disk on
-   `f8b3781b…` lun 0. If the paths differ, change `disko.nix` before
-   installing: a wrong data disk path formats the wrong disk.
+   nixos-anywhere formats only the OS disk; the data disk is mounted by its
+   label `history-data` and never formatted by an install.
 5. **NixOS.** From Atlas, at the agent-infra revision to install:
 
    ```sh
@@ -122,6 +129,13 @@ Nicolai's steps, in order. Nothing here has been applied.
 9. **Verify** (`runbooks/observability.md`): `up` has the black series, a
    LogsQL query for `_time:5m {source="journald"}` returns lines, and the
    delivery counters rise.
+
+**Replacing the VM** (a broken OS, a new size that needs a new VM): the data
+disk stays (the stack detaches it and protects it from destroy). Apply the
+stack with the new VM, then run steps 4 to 7, skipping the formatting in
+step 4: `blkid` shows the existing `history-data` file system, and the
+install mounts it as it is. The new VM has a new managed identity; the
+stack's role assignment follows it.
 
 Later changes to the host:
 
@@ -205,9 +219,10 @@ starts again; fix the cause and run it again (rclone skips what is there).
 
    ```sh
    ssh root@history
-   disk=$(readlink -f /dev/disk/by-path/acpi-VMBUS:00-vmbus-f8b3781b1e824818a1c363d806ec15bb-lun-0)
+   part=$(readlink -f /dev/disk/by-label/history-data)
+   disk=/dev/$(lsblk -no pkname "$part")
    echo 1 > "/sys/class/block/${disk##*/}/device/rescan"
    growpart "$disk" 1
-   resize2fs "${disk}1"
+   resize2fs "$part"
    df -h /var/lib/private
    ```

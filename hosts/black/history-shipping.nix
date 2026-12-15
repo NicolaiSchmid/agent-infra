@@ -199,13 +199,20 @@ in {
               .timestamp = from_unix_timestamp!(to_int(seconds * 1000), unit: "milliseconds")
             }
             del(.convexTimestamp)
-            # VictoriaLogs takes lines up to 2 MB (hosts/history/stores.nix).
-            if length(encode_json(.logLines)) > 1500000 {
-              .logLines = "[cut: over 1.5 MB]"
-              .logLinesCut = true
-            }
             .message = string(.identifier) ?? "function"
             if is_string(.error) { .message = .message + ": " + string!(.error) }
+            # VictoriaLogs takes events up to 2 MB (hosts/history/stores.nix):
+            # a bigger one keeps only what identifies it, and says so.
+            if length(encode_json(.)) > 1500000 {
+              . = {
+                "host": .host, "source": .source, "stream": .stream,
+                "deployment": .deployment, "timestamp": .timestamp,
+                "kind": .kind, "udfType": .udfType, "identifier": .identifier,
+                "executionId": .executionId, "requestId": .requestId,
+                "message": truncate(string!(.message), 10000),
+                "cut": "event over 1.5 MB; log lines, error and other fields dropped"
+              }
+            }
           '';
         };
       };
