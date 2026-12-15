@@ -46,20 +46,29 @@ def main():
     receipt_path = a.receipt.resolve()
     if receipt_path.is_relative_to(root):
         p.error('--receipt must be outside the archive directory, which the drill deletes')
-    # Refuse anything that is not an extracted archive before deleting it.
-    if not ((root / 'manifest.json').is_file() and (root / 'recovery.tar').is_file()):
-        p.error(f'{root} is not an extracted product archive')
+    # Refuse anything that is not exactly an extracted Convex archive before
+    # deleting it: its three files, plus at most the age payload and earlier
+    # exercise directories of this script.
+    names = {entry.name for entry in root.iterdir()} if root.is_dir() else set()
+    required = {'manifest.json', 'recovery.tar', 'export.zip'}
+    extra = {n for n in names - required if n != 'payload.tar.age' and not n.startswith('exercise-')}
+    if not required <= names or extra:
+        p.error(f'{root} is not an extracted Convex product archive '
+                f'(missing {sorted(required - names)}, unexpected {sorted(extra)})')
+    leftovers = []
     try:
-        drill(root, a.cli, receipt_path)
+        drill(root, a.cli, receipt_path, leftovers)
     finally:
         shutil.rmtree(root, ignore_errors=True)
         if root.exists():
-            print(f'could not remove restored copy {root}; delete it by hand', file=sys.stderr)
+            leftovers.append(f'directory {root}')
+        if leftovers:
+            print('restored copy not fully removed; delete by hand: ' + ', '.join(leftovers), file=sys.stderr)
             sys.exit(1)
         print(f'removed restored copy {root}')
 
 
-def drill(root, cli, receipt_path):
+def drill(root, cli, receipt_path, leftovers):
     os.umask(0o077)
     manifest = json.loads((root / 'manifest.json').read_text())
     with tarfile.open(root / 'recovery.tar') as tar:
@@ -159,22 +168,36 @@ def drill(root, cli, receipt_path):
         receipt_path.write_text(json.dumps(receipt, indent=2))
         print(f"{manifest['deployment']}: records, blob SHA256s, instance access and archived image verified in isolation")
     except BaseException:
-        # The backend's own state and last log lines for diagnosis; the restored
-        # data itself goes with the archive directory.
-        print(subprocess.run(['docker', 'inspect', '--format', '{{json .State}}', name],
-                             capture_output=True, text=True).stdout, file=sys.stderr)
-        subprocess.run(['docker', 'logs', '--tail', '40', name], stdout=sys.stderr, stderr=sys.stderr)
+        # Only the backend's exit state, never its log lines: they can name
+        # restored records and would outlive the restored copy.
+        state = subprocess.run(['docker', 'inspect', '--format',
+                                '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}', name],
+                               capture_output=True, text=True).stdout.strip()
+        print(f'isolated backend: {state or "not created"}', file=sys.stderr)
         raise
     finally:
         # Only resources created by this invocation; never global prune.
-        subprocess.run(['docker', 'rm', '-f', '-v', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(['docker', 'network', 'rm', network], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def gone(args):
+            return subprocess.run(['docker', *args], capture_output=True).returncode != 0
+        if subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True).returncode != 0 \
+                and not gone(['container', 'inspect', name]):
+            leftovers.append(f'container {name}')
+        if subprocess.run(['docker', 'network', 'rm', network], capture_output=True).returncode != 0 \
+                and not gone(['network', 'inspect', network]):
+            leftovers.append(f'network {network}')
         # The backend wrote the restored database as its own user; remove it with
-        # the same image so the caller can delete the rest without root.
-        subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
-                        '--mount', f'type=bind,source={work / "data"},target=/data',
-                        image, '-c', 'rm -rf /data/* /data/.[!.]*'],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # the same image so the directory can be deleted without root.
+        data = work / 'data'
+        cleared = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
+                                  '--mount', f'type=bind,source={data},target=/data',
+                                  image, '-c', 'rm -rf /data/* /data/.[!.]*'], capture_output=True)
+        if cleared.returncode != 0:
+            try:
+                remaining = any(data.iterdir())
+            except OSError:
+                remaining = True
+            if remaining:
+                leftovers.append(f'restored database {data}')
 
 
 if __name__ == '__main__':
