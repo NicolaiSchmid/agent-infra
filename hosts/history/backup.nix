@@ -9,8 +9,8 @@
 #   Sundays also a server-side copy into victoriametrics/weekly/<ISO week>;
 #   the eight newest weekly copies are kept.
 # - VictoriaLogs: one snapshot per day partition, synced with rclone into
-#   victorialogs/partitions/<YYYYMMDD>, every partition every night (late
-#   logs land in old ones; unchanged files are skipped by size and time).
+#   victorialogs/partitions/<YYYYMMDD>, newest first, every partition that
+#   changed since the last good run (late logs land in old ones).
 # - Deleted blobs stay recoverable for 14 days (container soft delete).
 # - Each run records its finish in VictoriaMetrics as
 #   history_backup_last_success_timestamp_seconds{store=...}.
@@ -66,7 +66,7 @@
 
   backupLogs = pkgs.writeShellApplication {
     name = "history-backup-victorialogs";
-    runtimeInputs = [pkgs.rclone pkgs.curl pkgs.jq pkgs.coreutils];
+    runtimeInputs = [pkgs.rclone pkgs.curl pkgs.jq pkgs.coreutils pkgs.findutils];
     text = ''
       partitions=/var/lib/private/victorialogs/partitions
       curl -fsS ${vlUrl}/health >/dev/null
@@ -81,10 +81,19 @@
       # Every partition, every night: late logs (Vector's buffer after an
       # outage) land in old partitions, and rclone compares size and
       # modification time, so an unchanged partition costs one listing.
+      # Newest first, and only partitions changed since the last good run
+      # (late logs from Vector's buffer change old ones): the work stays
+      # proportional to what changed, and today's logs never wait behind
+      # years of unchanged ones.
+      stamp_file=/var/lib/history-backup/victorialogs-last
+      started=$(mktemp /var/lib/history-backup/.started.XXXXXX)
       synced=0
-      for dir in "$partitions"/*/; do
-        [ -d "$dir" ] || continue
+      for dir in $(find "$partitions" -mindepth 1 -maxdepth 1 -type d | sort -r); do
         day=$(basename "$dir")
+        if [ -e "$stamp_file" ] && [ -z "$(find "$dir" -newer "$stamp_file" -print -quit)" ]; then
+          synced=$((synced + 1))
+          continue
+        fi
         snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
         # Two steps, so an interrupted run never leaves a backup whose
         # parts.json names parts that are not there: first every new part
@@ -97,6 +106,9 @@
       done
       # An empty store is not a backup: the freshness check must see it.
       [ "$synced" -gt 0 ] || { echo "no log partitions to back up" >&2; exit 1; }
+      # Changes during this run are newer than its start, so the next run
+      # picks them up.
+      mv "$started" "$stamp_file"
       ${stamp "victorialogs"}
     '';
   };
@@ -110,6 +122,7 @@
     wants = ["network-online.target"];
     serviceConfig = {
       Type = "oneshot";
+      StateDirectory = "history-backup";
       ExecStart = "${script}/bin/${script.name}";
       Nice = 10;
       IOSchedulingClass = "idle";

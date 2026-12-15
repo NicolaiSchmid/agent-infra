@@ -199,6 +199,11 @@ in {
               .timestamp = from_unix_timestamp!(to_int(seconds * 1000), unit: "milliseconds")
             }
             del(.convexTimestamp)
+            # VictoriaLogs takes lines up to 2 MB (hosts/history/stores.nix).
+            if length(encode_json(.logLines)) > 1500000 {
+              .logLines = "[cut: over 1.5 MB]"
+              .logLinesCut = true
+            }
             .message = string(.identifier) ?? "function"
             if is_string(.error) { .message = .message + ": " + string!(.error) }
           '';

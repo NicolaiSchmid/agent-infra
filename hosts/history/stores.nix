@@ -39,6 +39,9 @@ in {
       # through an outage are accepted however late they arrive.
       "-retentionPeriod=100y"
       "-search.maxQueryDuration=5m"
+      # The largest line VictoriaLogs takes (default 256 KiB); black's Vector
+      # cuts a function log's lines above 1.5 MB (history-shipping.nix).
+      "-insert.maxLineSizeBytes=2MB"
     ];
   };
 
