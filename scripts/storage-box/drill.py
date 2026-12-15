@@ -1,11 +1,17 @@
 """Import one extracted archive into a capped, network-isolated local backend.
 Requires the archived backend image locally and an installed Convex CLI main.js.
-Never points at production: uses a fresh Docker internal network with no published ports. All customer data and logs remain in the private drill directory.
+Never points at production: uses a fresh Docker internal network with no published ports.
+A restored copy is removed after use (DSFA section 2.5, OP-43 no. 3): whether the
+drill passes or fails, the container, its network, the restored state and the
+extracted archive directory itself are deleted. Only the receipt survives, written
+to --receipt outside that directory; it holds counts and digests, no records.
 """
 import argparse
 import hashlib
 import json
 import os
+import shutil
+import sys
 from pathlib import Path
 import subprocess
 import tarfile
@@ -33,8 +39,27 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('archive', type=Path)
     p.add_argument('--cli', required=True, type=Path)
+    p.add_argument('--receipt', required=True, type=Path,
+                   help='where the non-sensitive receipt goes; must be outside ARCHIVE, which is deleted')
     a = p.parse_args()
     root = a.archive.resolve()
+    receipt_path = a.receipt.resolve()
+    if receipt_path.is_relative_to(root):
+        p.error('--receipt must be outside the archive directory, which the drill deletes')
+    # Refuse anything that is not an extracted archive before deleting it.
+    if not ((root / 'manifest.json').is_file() and (root / 'recovery.tar').is_file()):
+        p.error(f'{root} is not an extracted product archive')
+    try:
+        drill(root, a.cli, receipt_path)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        if root.exists():
+            print(f'could not remove restored copy {root}; delete it by hand', file=sys.stderr)
+            sys.exit(1)
+        print(f'removed restored copy {root}')
+
+
+def drill(root, cli, receipt_path):
     os.umask(0o077)
     manifest = json.loads((root / 'manifest.json').read_text())
     with tarfile.open(root / 'recovery.tar') as tar:
@@ -96,7 +121,7 @@ def main():
                    CONVEX_DISABLE_TELEMETRY='1')
         (work / 'package.json').write_text('{"name":"isolated-product-restore","private":true,"dependencies":{"convex":"*"}}')
         with (work / 'import.log').open('wb') as log:
-            subprocess.run(['node', str(a.cli.resolve()), 'import', '--replace-all', '-y',
+            subprocess.run(['node', str(cli.resolve()), 'import', '--replace-all', '-y',
                             str(root / 'export.zip')], cwd=work, env=env, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=1800)
         if app_env is not None:
@@ -131,16 +156,25 @@ def main():
                        application_environment_verified=app_env is not None,
                        instance_secret_admin_access=True, isolated_network=True,
                        image=image, elapsed_seconds=round(time.monotonic() - started, 2))
-        (root / 'drill-receipt.json').write_text(json.dumps(receipt, indent=2))
+        receipt_path.write_text(json.dumps(receipt, indent=2))
         print(f"{manifest['deployment']}: records, blob SHA256s, instance access and archived image verified in isolation")
+    except BaseException:
+        # The backend's own state and last log lines for diagnosis; the restored
+        # data itself goes with the archive directory.
+        print(subprocess.run(['docker', 'inspect', '--format', '{{json .State}}', name],
+                             capture_output=True, text=True).stdout, file=sys.stderr)
+        subprocess.run(['docker', 'logs', '--tail', '40', name], stdout=sys.stderr, stderr=sys.stderr)
+        raise
     finally:
         # Only resources created by this invocation; never global prune.
-        (work / 'container-state.json').write_bytes(subprocess.run(['docker', 'inspect', '--format', '{{json .State}}', name], capture_output=True).stdout)
-        with (work / 'backend.log').open('wb') as log:
-            subprocess.run(['docker', 'logs', name], stdout=log, stderr=subprocess.STDOUT)
-        subprocess.run(['docker', 'rm', '-f', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(['docker', 'rm', '-f', '-v', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run(['docker', 'network', 'rm', network], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        (work / 'backend.env').unlink(missing_ok=True)
+        # The backend wrote the restored database as its own user; remove it with
+        # the same image so the caller can delete the rest without root.
+        subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh',
+                        '--mount', f'type=bind,source={work / "data"},target=/data',
+                        image, '-c', 'rm -rf /data/* /data/.[!.]*'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 if __name__ == '__main__':

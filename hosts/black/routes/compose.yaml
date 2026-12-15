@@ -18,8 +18,8 @@ services:
     mem_limit: 128m
     cpus: 0.25
     logging:
-      driver: json-file
-      options: {max-size: "20m", max-file: "5"}
+      driver: journald
+      options: {tag: "{{.Name}}"}
     command: [-config, /config/registry.json, -keys, /keys, -state, /state, -dynamic, /dynamic]
     volumes:
       - ${ROUTES_REGISTRY:?}:/config/registry.json:ro

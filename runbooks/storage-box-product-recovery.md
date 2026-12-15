@@ -327,7 +327,7 @@ Destroy the isolated secrets/state afterwards. Archive integrity alone is not a
 successful application restore. The archive checks and synthetic deletion test above have been collected; application-drill evidence must be reported separately.
 
 For an automated data/config drill after archive extraction, use
-`python3 scripts/storage-box/drill.py DIRECTORY --cli /path/to/convex/bin/main.js`.
+`python3 scripts/storage-box/drill.py DIRECTORY --cli /path/to/convex/bin/main.js --receipt /path/outside/DIRECTORY/receipt.json`.
 Preload the exact archived image. This creates a capped disposable backend on a
 Docker internal network, publishes no ports, imports into fresh state, restores
 application environment variables, re-exports with storage, and compares every
@@ -335,8 +335,39 @@ record plus blob SHA256. `_storage.internalId` is backend-local and is excluded
 from record comparison; public IDs, other metadata and bytes must match. No
 application source/functions are deployed by this data drill, so it does not
 prove custom application behavior or rebuild the original Garage server. Private
-receipts include image/config/access results. Remove the private drill state and
-logs after retaining the non-sensitive acceptance receipt.
+receipts include image/config/access results.
+
+Restored copies are deleted after use (MODUS DSFA, section 2.5). Whether the drill
+passes or fails, `drill.py` removes the container, its network, the restored
+database and the extracted archive DIRECTORY itself; only the receipt (counts,
+digests, image, no records) remains at `--receipt`. If it cannot remove DIRECTORY
+it exits non-zero and says so: delete it by hand before ending the drill. A manual
+restore without `drill.py` ends the same way: `docker rm -f -v` the backend, remove
+its network, delete the extraction and any decrypted `payload.tar.age` contents, and
+record the deletion in the drill receipt.
+
+## After a production restore: delete again what was deleted
+
+MODUS's DSFA (section 2.5) promises: when a backup is played back, data deleted
+since that backup is deleted again before the platform is used. There is no
+deletion journal outside the database yet (decision of Nicolai Schmid,
+2026-12-15: runbook only for now; `.plans/2026-12-15-retention-jobs.md` in
+NicolaiSchmid/june). Before reopening a restored deployment that holds firm data:
+
+1. Note the backup's export timestamp (`manifest.json`, `export_ts`); everything
+   deleted after it is back.
+2. Collect the deletions since then: requests to privacy@modusservice.com and
+   their confirmations, member removals and firm deletions done by MODUS, and any
+   deletion receipts June keeps outside the restored database.
+3. Repeat each one on the restored deployment, through the same June function that
+   ran it the first time, and note it in the incident record.
+4. Only then let traffic back in.
+
+Known gap: a deletion a user made in June themselves after the backup (a
+conversation, a file, a memory) leaves no record outside the restored database,
+so step 2 cannot find it unless the previous database is still readable. Then
+compare it with the restored one. An off-server deletion journal closes this
+gap; it is not built.
 
 ## Implementation validation
 

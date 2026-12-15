@@ -22,6 +22,7 @@ in {
     ./agent-source.nix
     ./tailnet-refuse.nix
     ./t3code.nix
+    ../../modules/log-retention.nix
   ];
 
   boot.loader.grub = {

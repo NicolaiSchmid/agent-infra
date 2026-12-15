@@ -8,11 +8,11 @@
 # and by the host on loopback. Never on Traefik, no public port. Every
 # request needs a JWT signed by the instance's Ed25519 key; the private key
 # stays on the host (secrets/executor-db-<name>-jwt.key).
+# Logs go to the journal, kept 365 days (modules/log-retention.nix).
 x-logging: &logging
-  driver: json-file
+  driver: journald
   options:
-    max-size: "20m"
-    max-file: "5"
+    tag: "{{.Name}}"
 
 services:
   sqld:
