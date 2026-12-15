@@ -37,6 +37,9 @@ in {
       # is 105,409 points.
       "-search.maxQueryDuration=5m"
       "-search.maxPointsPerTimeseries=120000"
+      # A backup snapshot left behind by a run that died is dropped after a
+      # day (backup.nix runs at most 6 hours).
+      "-snapshotsMaxAge=1d"
     ];
   };
 
@@ -51,6 +54,8 @@ in {
       # The largest line VictoriaLogs takes (default 256 KiB); black's Vector
       # cuts a function log's lines above 1.5 MB (history-shipping.nix).
       "-insert.maxLineSizeBytes=2MB"
+      # As for VictoriaMetrics: an abandoned backup snapshot goes after a day.
+      "-snapshotsMaxAge=1d"
     ];
   };
 

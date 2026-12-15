@@ -140,9 +140,11 @@
         while IFS=, read -r id name project service; do
           logger -t container-map "container_id=$id name=$name project=$project service=$service"
         done <<<"$new"
-        sort -u "$state/logged" - <<<"$new" > "$state/logged.tmp"
-        mv "$state/logged.tmp" "$state/logged"
       fi
+      # Only containers that still exist: the registry stays as small as
+      # the container list.
+      tail -n +2 ${containersCsv} | sort > "$state/logged.tmp"
+      mv "$state/logged.tmp" "$state/logged"
 
       # Vector loads the table when it starts (a reload by signal cannot
       # be confirmed), and its start records what it loaded (--starting):
@@ -446,6 +448,7 @@ in {
         after = ["vector.service"];
         serviceConfig = {
           Type = "oneshot";
+          Slice = "metrics.slice";
           ExecStart = "${containersTable}/bin/vector-containers";
         };
       };
