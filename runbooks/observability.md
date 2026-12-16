@@ -1,7 +1,7 @@
 # Observability: querying black's history
 
 Every metric black's collector exposes and every log line black writes are
-kept, for good, on the history host on IONOS Cloud (`hosts/history`; setup and
+kept, for good, on the history host, an IONOS SE VPS (`hosts/history`; setup and
 recovery in `runbooks/history-host.md`). Agents query it over the tailnet,
 from Atlas or the Mac:
 
@@ -20,7 +20,7 @@ The status pager keeps scraping `https://metrics.modusservice.com/metrics`
 for alerts (`runbooks/black-metrics.md`); that endpoint has metrics only,
 never logs. Logs can contain client content: raw error objects and function
 log lines echo what a function received. They stay on black and the history
-host (IONOS Cloud, a § 203 provider) and never go to Cloudflare or any other
+host (IONOS SE, bound to § 203 StGB) and never go to Cloudflare or any other
 service; do not paste them into tickets, PRs or chats outside MODUS.
 
 ## How data gets there
@@ -74,7 +74,14 @@ so `container_id` names those lines too.
   and treat a backend restart as a reset. MetricsQL's `histogram_quantile`
   reads `vmrange` buckets directly.
 - `history_backup_last_success_timestamp_seconds{store}`: when the nightly
-  backup of each store last finished.
+  backup of each store last finished; `history_backup_repository_bytes`:
+  the backup repository's size, against the bucket quota
+  (`runbooks/history-host.md`, "Backups").
+- `deployment="history"`, `job="history"`: the history host's own disk,
+  memory and OOM counters from its node exporter
+  (`node_filesystem_avail_bytes`, `node_memory_MemAvailable_bytes`, ...),
+  through black's collector, so they are on metrics.modusservice.com too
+  (`runbooks/history-host.md`, "Disk").
 
 **Logs** have three stream fields, so a query that names them is fast:
 
@@ -180,8 +187,8 @@ tokens, throttling) are not collected yet. They belong on the history host,
 not on black: an exporter there (for example
 `webdevops/azure-metrics-exporter`) with a read-only Azure identity
 (Monitoring Reader on the AI account, june repository
-`infra/cloud/llm/azure`; its credential on the data disk like the backup
-key), scraped by a small vmagent on the history host that writes to its
+`infra/cloud/llm/azure`; its credential root-only on the history host,
+like the backup key), scraped by a small vmagent on the history host that writes to its
 local VictoriaMetrics with `deployment="azure-openai"`. That is one new
 module, `hosts/history/azure-monitor.nix`, imported from
 `hosts/history/configuration.nix`. Nothing on black changes.

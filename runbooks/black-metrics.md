@@ -142,11 +142,16 @@ network sidecar 64m, nginx 32m, `metrics.slice` 1280M hard with no swap and
 ## History
 
 Everything this endpoint serves is also shipped every 15 seconds to the
-history host on IONOS Cloud and kept indefinitely, together with black's logs
+history host (an IONOS SE VPS) and kept indefinitely, together with black's logs
 (`hosts/black/history-shipping.nix`, `runbooks/observability.md`). The
 shippers' delivery counters are part of this endpoint, so the pager can
 alert when the history stops receiving (`runbooks/observability.md`,
 "Delivery").
+The history host's own disk, memory and OOM counters come here too
+(`deployment="history"`, `job="history"`), read over the tailnet by the
+hostnet collector from the host's node exporter
+(`metrics/otelcol-hostnet.yaml`; `runbooks/history-host.md`, "Disk"):
+technical state only, a fixed list of names.
 
 ## Setup
 

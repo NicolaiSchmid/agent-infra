@@ -1,55 +1,135 @@
-# History host (IONOS Cloud)
+# History host (IONOS SE VPS)
 
 `history` keeps black's metrics (VictoriaMetrics) and logs (VictoriaLogs)
 indefinitely, for agents to query over the tailnet
 (`runbooks/observability.md`). Decided by Nicolai Schmid: full history of
-all metrics and logs, not on black, read only by agents (2026-12-15), on an
-IONOS Cloud Cube (2026-12-16): IONOS Cloud GmbH is already a subprocessor
-and bound to § 203 StGB for its IaaS products.
+all metrics and logs, not on black, read only by agents (2026-12-15), on
+an IONOS SE VPS (2026-12-16). Logs can carry client content, and IONOS SE's
+data processing agreement (v1.4, section 5.4) binds it to § 203 StGB; the
+IONOS Cloud GmbH agreement v11/2026 no longer does (june repository, the
+bare-metal plan `.plans/2026-12-16-ionos-bare-metal-host.md`, D11). The
+legal follow-up is OP-51 in the june repository's
+`docs/legal/offene-punkte.md`.
 
 | Part | Where |
 |---|---|
-| IONOS resources (Cube, data volume, network, backup bucket and writer) | june repository, `infra/cloud/observability/ionos` (OpenTofu; apply steps in its `docs/infrastructure/observability-history-host.md`) |
+| The VPS | ordered once by hand in the Cloud Panel of IONOS SE ("Install"); no OpenTofu: the IONOS SE VPS has no maintained provider (`oneandone` was archived in 2025-09) |
 | NixOS | `hosts/history/` here, installed with nixos-anywhere like black |
-| Shipping from black | `hosts/black/history-shipping.nix` |
-| Ports, tailnet name, OS disk, backup target | `hosts/history/ports.nix` |
+| Shipping from black, the backup bucket on black's Garage | `hosts/black/history-shipping.nix` |
+| Ports, tailnet names, disk, backup target | `hosts/history/ports.nix` |
+| Overview, cost, legal | june repository, `docs/infrastructure/observability-history-host.md` |
 
 ## Size and cost
 
-Basic Cube S (2 vCPU, 4 GB, 120 GB NVMe for the OS) in `de/txl` (Berlin),
-with the history on a separate 128 GB Balanced block storage volume. IONOS
-Cloud GmbH price list v2026-12-01, net per 30 days:
+VPS S+ from https://www.ionos.de/server/vps (checked 2026-12-16): 1 vCore,
+2 GB RAM, 60 GB NVMe, unlimited traffic, one IPv4 address included,
+monthly cancellable.
 
-| Item | Per 30 days |
+| Item | Cost |
 |---|---|
-| Basic Cube S (0.013 EUR/h) | 9.36 EUR |
-| Data volume, Balanced, 128 GB (0.07 EUR/GB) | 8.96 EUR |
-| Public IPv4 | the Cube's DHCP address, none reserved (a reserved one is 5.00 EUR) |
-| Object Storage backups (0.007 EUR/GB) | under 0.50 EUR at first, about 3 EUR after a year |
-| Traffic (to the bucket in the same site: local; outbound up to 2 TB free) | 0 |
-| **Total** | **about 19 EUR, about 21 EUR after a year** |
+| VPS S+ | 5 EUR a month incl. VAT, plus 10 EUR setup once |
+| IPv4 | included |
+| Traffic | included |
+| Backups | on black's Garage, no extra cost (black's disk, bounded by the bucket quota) |
+| **Total** | **5 EUR a month** |
 
-Why this size: VictoriaMetrics needs about 1 KB of memory per active series
-and VictoriaLogs little, so 30,000 series and a year of logs fit in under
-1 GB; the rest is headroom for agents' year-long range queries. Cube XS
-(2 GB) is too tight for those; Basic Cube M (4 vCPU, 8 GB, 17.28 EUR) is the
-next step. A Cube's template is fixed once created: a larger one is a new
-Cube that takes over the data volume ("Replace the Cube"). Disk growth: about
-60 GB of metrics and 10 to 20 GB of logs a year, so 128 GB lasts more than a
-year. Grow it before 80 % ("Grow the data disk").
+**Memory.** Every long-running unit has a hard cgroup limit, and the
+stores' queries are bounded in number and size (`hosts/history/stores.nix`,
+`query.nix`, `backup.nix`):
 
-Disks are not encrypted inside the VM: IONOS encrypts its NVMe and block
-storage at rest, and its § 203 commitment is the legal basis.
+| Unit | `MemoryMax` | Inside it |
+|---|---|---|
+| VictoriaMetrics | 640M | caches 256 MiB; 2 queries at a time, the next waits 10 s; 128 MiB and 100,000 series per query |
+| VictoriaLogs | 448M | caches 160 MiB; 2 queries at a time, the next waits 10 s |
+| vmauth (query port) | 64M | 8 requests in flight |
+| node exporter | 48M | |
+| restic backup, 02:30 UTC | 384M | `GOMEMLIMIT` 320 MiB |
+| OS, tailscaled, sshd, journald | none | about 200 MB |
+
+The limits add up to about 1.8 GB with everything at its peak at once;
+zram (half the RAM, compressed) is the cushion. Why that is enough:
+ingestion is small (black's metrics every 15 s, about 1 KB of memory per
+active series, and black's log rate), so the stores' caches only make
+queries faster. What can be large is an agent's long-range query: it fails
+with an error naming the limit (VictoriaMetrics), or at worst the store's
+cgroup limit restarts that one store (VictoriaLogs has no per-query memory
+limit), while black's shippers buffer. Builds never run here: every switch
+builds on Atlas (`--build-host localhost`).
+
+Signals for the next size (VPS M+: 2 vCores, 4 GB, 120 GB, 12 EUR a month
+incl. VAT on the same page, checked 2026-12-16):
+
+- the disk passes 80 % ("Disk");
+- a store restarts after a memory kill (`node_vmstat_oom_kill` rises;
+  `systemctl show -p NRestarts victoriametrics victorialogs`);
+- swap stays in use (`node_memory_SwapFree_bytes` well below
+  `node_memory_SwapTotal_bytes` outside the backup) or memory pressure
+  stalls (`node_pressure_memory_stalled_seconds_total` rising);
+- ordinary agent queries keep hitting the limits (VictoriaMetrics logs
+  `-search.maxMemoryPerQuery` or `-search.maxUniqueTimeseries` errors).
+
+**A larger VPS is a new VPS.** IONOS's help page "Important information on
+upgrading your VPS" says "With VPS+ contracts, it is not possible to change
+the plan" (checked 2026-12-16), while the same page promises an in-place
+upgrade with the disk kept and grown for its regular VPS. Whether the S+
+on the product page is such a VPS+ contract is not stated; check in the
+Cloud Panel after ordering whether it offers an upgrade. Until that is
+known, plan the move as "Move to a new VPS" below.
+
+## Disk
+
+One 60 GB disk for the OS and the history (`hosts/history/disko.nix`); the
+OS, its Nix store and two weeks of generations take a few GB. The earlier
+estimate was about 60 GB of metrics and 10 to 20 GB of logs a year, so the
+disk reaches 80 % within months: measure the real rate from the first weeks
+(query below) and order the next size before 80 %.
+
+- **Visible before 80 %.** The node exporter on the history host
+  (`configuration.nix`) is scraped over the tailnet by black's hostnet
+  collector (`hosts/black/metrics/otelcol-hostnet.yaml`), so its disk,
+  memory and OOM counters are on `https://metrics.modusservice.com/metrics`
+  as `deployment="history"` (and in the history itself, through vmagent).
+  The june status pager's check on them is a follow-up there
+  (`apps/status/src/core/history-delivery.ts`): P2 at 80 %, and a silent
+  source when the series is missing. Until it exists, an agent checks:
+
+  ```sh
+  curl -s http://history.takaya-buri.ts.net:8427/api/v1/query --data-urlencode \
+    'query=1 - node_filesystem_avail_bytes{deployment="history",mountpoint="/"} / node_filesystem_size_bytes{deployment="history",mountpoint="/"}' \
+    | jq '.data.result[0].value[1]'
+  ```
+
+- **Backstop.** VictoriaMetrics stops taking writes while 3 GB are free,
+  VictoriaLogs at 2 GB, so the OS never runs full. black's shippers then
+  fail to send and buffer, and the pager reports "black is not delivering"
+  (`runbooks/observability.md`, "Delivery").
+- **No downsampling.** Downsampling is in VictoriaMetrics' enterprise
+  edition only; a coarser `-dedup.minScrapeInterval` (30 s instead of the
+  15 s black sends) would halve the metrics but lose resolution, which is
+  a decision, not a tuning step. Retention stays indefinite (L8 in the june
+  repository's `.plans/2026-12-15-latency-monitoring.md`).
 
 ## Install
 
 Nicolai's steps, in order. Nothing here has been applied.
 
-1. **IONOS resources.** Apply the june repository's
-   `infra/cloud/observability/ionos` (its `docs/infrastructure/observability-history-host.md`,
-   "Apply"). Note the `public_ip` output. The Cube boots Ubuntu with the
-   admin key for the user `root`.
-2. **Tailnet policy.** In the Tailscale admin console, add the tag and the
+1. **Order the VPS.** At https://www.ionos.de/server/vps, VPS S+:
+   location Germany (record the data center the Cloud Panel shows), image
+   Ubuntu (current LTS), the admin SSH key (`modules/keys.nix`, `admin`).
+   Note the public IPv4 address.
+2. **Cloud Panel firewall.** IONOS's default policy for a Linux image
+   admits TCP 22, 80, 443, 8443 and 8447 (help page "VPS+: Getting
+   started", checked 2026-12-16); outgoing SMTP on port 25 is blocked. In
+   Network › Firewall Policies, change the server's policy to TCP 22 only,
+   from the operator's address if it is fixed. After step 8, remove that
+   rule too: the host is then reached over the tailnet only, and the
+   installed NixOS admits nothing on its public interface anyway. Not
+   verified: whether IONOS's external firewall lets replies to outgoing
+   connections back in with no incoming rule; Tailscale reaches its
+   coordination server and DERP relays outbound either way. If the host
+   drops off the tailnet, the Cloud Panel's remote console still reaches
+   it.
+3. **Tailnet policy.** In the Tailscale admin console, add the tag and the
    rules (fill in the tailnet addresses):
 
    ```jsonc
@@ -60,9 +140,12 @@ Nicolai's steps, in order. Nothing here has been applied.
      "nicolai-mac": "100.x.y.z"
    },
    "grants": [
-     // Agents read through the query port, black writes to the stores.
+     // Agents read through the query port.
      { "src": ["atlas", "nicolai-mac"], "dst": ["tag:history"], "ip": ["tcp:8427"] },
-     { "src": ["black"], "dst": ["tag:history"], "ip": ["tcp:8428", "tcp:9428"] },
+     // black writes to the stores, and its collector reads the node exporter.
+     { "src": ["black"], "dst": ["tag:history"], "ip": ["tcp:8428", "tcp:9428", "tcp:9100"] },
+     // The history host's backups into black's Garage, through the proxy.
+     { "src": ["tag:history"], "dst": ["black"], "ip": ["tcp:3910"] },
      // Administration (Tailscale SSH needs the network grant too).
      { "src": ["autogroup:admin"], "dst": ["tag:history"], "ip": ["tcp:22"] }
    ],
@@ -72,54 +155,28 @@ Nicolai's steps, in order. Nothing here has been applied.
    ```
 
    If the policy still has an allow-all rule, `tag:history` is reachable by
-   every device until that rule is narrowed. The host itself needs no
-   outgoing tailnet access.
-3. **Auth key.** Create a one-off, pre-authorized auth key with the tag
+   every device until that rule is narrowed.
+4. **Auth key.** Create a one-off, pre-authorized auth key with the tag
    `tag:history` (Settings → Keys). It goes onto the host's disk at
    install, never into a file of the repository or the shell history.
-4. **Disks.** In the Ubuntu image, the 120 GB NVMe volume is the OS disk and
-   the 128 GB volume the history's. Check that the OS disk is
-   `osDisk` in `hosts/history/ports.nix` (`/dev/vda` by default); if not,
-   change `osDisk` in a commit and install that revision:
-
-   ```sh
-   ssh root@<public_ip> 'lsblk -dno NAME,SIZE,TYPE; findmnt -no SOURCE /'
-   ```
-
-5. **Format the history volume**, once, and only if it is empty (the script
-   stops on anything else; on a replacement Cube it finds `history-data`
-   and stops, which is right: skip this step then):
-
-   ```sh
-   ssh root@<public_ip> 'set -eu
-     os=/dev/vda                     # osDisk from ports.nix
-     d=/dev/vdb                      # the 128 GB volume from step 4
-     [ "$d" != "$os" ] || { echo "data volume is the OS disk: stop"; exit 1; }
-     # blkid -p exits 2 when it finds nothing: anything else (a file system,
-     # a partition table, a read error) stops here.
-     rc=0; blkid -p "$d" >/dev/null 2>&1 || rc=$?
-     [ "$rc" -eq 2 ] || { echo "data volume not empty or unreadable (blkid $rc): stop"; exit 1; }
-     [ "$(lsblk -nro NAME "$d" | wc -l)" -eq 1 ] || { echo "data volume has partitions: stop"; exit 1; }
-     parted -s "$d" mklabel gpt mkpart history-data ext4 0% 100%
-     udevadm settle
-     mkfs.ext4 -L history-data "${d}1"'
-   ```
-
-   Before every install, also on a replacement Cube, prove where the
-   history is: the `history-data` partition must be found, on a disk other
-   than `osDisk`, which nixos-anywhere formats. Anything else stops:
+5. **Prove the target is fresh.** nixos-anywhere formats the whole disk:
+   history included. The target must be the Ubuntu image just ordered, its
+   disk `osDisk` in `hosts/history/ports.nix` (`/dev/vda`; if not, change
+   `osDisk` in a commit and install that revision). Anything else stops:
 
    ```sh
    ssh root@<public_ip> 'set -eu; os=/dev/vda
-     h=$(blkid -L history-data) || { echo "history-data not found: stop"; exit 1; }
-     parent=/dev/$(lsblk -no pkname "$h")
-     [ "$parent" != "$os" ] || { echo "history on the OS disk: stop"; exit 1; }
-     echo "history on $parent, OS disk $os: ok"'
+     lsblk -dno NAME,SIZE,TYPE
+     [ -b "$os" ] || { echo "$os missing: stop"; exit 1; }
+     [ ! -e /etc/NIXOS ] || { echo "already NixOS: this may hold the history, see Reinstall: stop"; exit 1; }
+     [ ! -e /var/lib/private/victoriametrics ] || { echo "history found: stop"; exit 1; }
+     echo "fresh Ubuntu on $os: ok"'
    ```
 
 6. **NixOS and the tailnet.** From Atlas, at the agent-infra revision to
-   install. The auth key goes into a private temporary directory that
-   nixos-anywhere copies onto the new system, and is read without echo:
+   install, built on Atlas. The auth key goes into a private temporary
+   directory that nixos-anywhere copies onto the new system, and is read
+   without echo:
 
    ```sh
    keydir=$(mktemp -d) && chmod 700 "$keydir"
@@ -128,167 +185,153 @@ Nicolai's steps, in order. Nothing here has been applied.
    chmod 600 "$keydir/var/lib/tailscale-authkey/key"
    nix run github:nix-community/nixos-anywhere -- \
      --flake github:NicolaiSchmid/agent-infra/<rev>#history \
+     --build-on local \
      --extra-files "$keydir" \
      --target-host root@<public_ip>
    rm -rf "$keydir"
    ```
 
    After the reboot the host joins the tailnet as `history` with
-   `tag:history`, and its public interface accepts nothing. Then, over the
-   tailnet, remove the spent key: `ssh root@history 'rm -rf /var/lib/tailscale-authkey'`.
-   If it does not appear on the tailnet: the remote console of the Data
-   Center Designer shows the boot.
-7. **Backup key.** From the june stack's directory, straight into the host,
-   never onto the screen:
-
-   ```sh
-   { printf 'AWS_ACCESS_KEY_ID=%s\n' "$(tofu output -raw backup_access_key)"
-     printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$(tofu output -raw backup_secret_key)"
-   } | ssh root@history 'umask 077; mkdir -p /var/lib/private/.history-backup && cat > /var/lib/private/.history-backup/s3.env'
-   ```
-
-8. **Open the stores.** They start only once the data volume carries the
-   ready marker, so an empty or half-restored disk never takes writes or
-   overwrites a backup. On a first install (an empty volume):
-
-   ```sh
-   ssh root@history 'touch /var/lib/private/.history-ready && systemctl start victoriametrics victorialogs vmauth-query'
-   ```
-
-   On a replacement Cube with the existing volume the marker and the backup
-   key are already there. After a restore onto a new volume: "Restore" below.
-9. **Switch black** to the same agent-infra revision, which starts the
-   shippers (`runbooks/black-metrics.md`, "Deploy"):
+   `tag:history`. Then, over the tailnet, remove the spent key:
+   `ssh root@history 'rm -rf /var/lib/tailscale-authkey'`. If it does not
+   appear on the tailnet: the Cloud Panel's remote console shows the boot.
+7. **Switch black** to the same agent-infra revision. It starts the
+   shippers (`runbooks/black-metrics.md`, "Deploy"), which buffer until the
+   stores open, and creates the backup bucket, its quota and key
+   (`history-backup-garage`):
 
    ```sh
    ssh root@black "nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra/<rev>#black"
    ```
 
+8. **Backup key and password.** The Garage key from black straight into
+   the host, never onto the screen; then the restic password: generate it
+   in the password manager first (it is the only copy besides the host),
+   then paste it without echo:
+
+   ```sh
+   ssh root@black 'cat /var/lib/client-data/secrets/history-backup-garage.env' \
+     | ssh root@history 'umask 077; mkdir -p /var/lib/history-backup && cat > /var/lib/history-backup/garage.env'
+   read -rs pw && printf '%s' "$pw" \
+     | ssh root@history 'umask 077; cat > /var/lib/history-backup/restic-password' && unset pw
+   ssh root@history 'history-restic init'
+   ```
+
+   Then remove the Cloud Panel's SSH rule (step 2).
+9. **Open the stores.** They start only once the disk carries the ready
+   marker, so an empty or half-restored host never takes writes or adds
+   empty snapshots to the backup. On a first install:
+
+   ```sh
+   ssh root@history 'touch /var/lib/private/.history-ready && systemctl start victoriametrics victorialogs vmauth-query'
+   ```
+
+   After a reinstall or a move: "Restore" first.
 10. **Verify** (`runbooks/observability.md`): `up` has the black series, a
-   LogsQL query for `_time:5m {source="journald"}` returns lines, the
-   delivery counters rise, and after the first night both backups report.
+    LogsQL query for `_time:5m {source="journald"}` returns lines, the
+    delivery counters rise, the disk query under "Disk" answers, and a
+    first backup runs: `ssh root@history 'systemctl start history-backup'`.
 
-**Replace the Cube** (a larger template, a broken OS): the data volume
-stays and moves to the new Cube. Not rehearsed; in the Data Center
-Designer: create the new Cube from the stack's settings, detach the data
-volume from the old Cube and attach it to the new one, delete the old Cube,
-then bring the june stack's state in line (`tofu state rm` and `tofu
-import` of the Cube and the volume) and check that a plan shows no changes.
-The volume is protected against destroy, so a plan never deletes it. Then
-"Install" steps 4, 6 and 10, skipping the formatting in step 5: the volume
-keeps the ready marker and the backup key, and the install mounts it as it
-is.
-
-Later changes to the host:
+Later changes to the host, built on Atlas:
 
 ```sh
 nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra/<rev>#history \
   --target-host root@history --build-host localhost
 ```
 
-Build on Atlas, not on the 4 GB host.
+nixos-rebuild never formats the disk; only nixos-anywhere does.
+
+## Reinstall or move to a new VPS
+
+A reinstall (a broken OS) and a move (a larger VPS, "Size and cost") both
+start from an empty disk and end with "Restore". Not rehearsed.
+
+1. While the old host still runs: a last backup,
+   `ssh root@history 'systemctl start history-backup'`, and check it
+   finished ("Backups").
+2. Stop the old stores (`systemctl stop victoriametrics victorialogs`):
+   black's shippers buffer from here (2 GiB each,
+   `runbooks/observability.md`). For a move, remove the old node from the
+   tailnet so the new one gets the name `history`.
+3. A move: order the new VPS ("Install", steps 1 and 2). A reinstall:
+   reinstall the Ubuntu image in the Cloud Panel, which deletes everything
+   on the disk.
+4. "Install", steps 4 to 6 and 8 (`history-restic init` is skipped: the
+   repository exists; black is already switched), then "Restore", then
+   step 10. For a move, cancel the old VPS once the new one has passed a
+   night's backup.
 
 ## Backups
 
-Nightly, `hosts/history/backup.nix`, into the contract-owned bucket
-`modus-history-backups` in IONOS Cloud Object Storage `eu-central-3`
-(Berlin, the Cube's site), with a key that reaches only that bucket:
+Nightly at 02:30 UTC, `hosts/history/backup.nix`: one restic snapshot of
+both stores, encrypted on the host, into the bucket `history-backups` on
+black's Garage over the tailnet. black holds only ciphertext: the
+repository password is on the host and in the operator's password manager,
+nowhere else. Kept: 14 daily and 8 weekly snapshots; a metadata check on
+Sundays. The bucket has a quota (`hosts/history/ports.nix`, `backup.quota`)
+so the history can never fill black's disk (96 % full on 2026-12-15); a run
+over the quota fails, and the freshness check below shows it. Raise the
+quota by commit as black frees space (the bare-metal move frees black's
+June data; june repository, `.plans/2026-12-16-ionos-bare-metal-host.md`).
+If black cannot hold it at all, black's Hetzner Storage Box
+(`hosts/black/storage-box.nix`) takes a restic repository over SFTP with a
+one-line change of the repository; that is a decision, not done.
 
-| Store | When (UTC) | Where in the bucket |
-|---|---|---|
-| VictoriaMetrics | 02:30 | `victoriametrics/latest` (incremental), once a week also `victoriametrics/weekly/<ISO week>` (8 kept) |
-| VictoriaLogs | 03:30 | `victorialogs/partitions/<YYYYMMDD>/<generation>`, named by `victorialogs/complete/<YYYYMMDD>`; newest first, each day partition that changed since the last good run |
-
-Overwritten and deleted objects stay recoverable for 14 days (versioning).
-Check:
+`history-restic` on the host runs restic against this repository with the
+key and password files (`snapshots`, `stats`, `check`, `restore`). Check:
 
 ```sh
-ssh root@history 'systemctl list-timers "history-backup-*"; systemctl status history-backup-victoriametrics history-backup-victorialogs --no-pager | tail -20'
+ssh root@history 'systemctl list-timers history-backup; systemctl status history-backup --no-pager | tail -20; history-restic snapshots --latest 3'
 curl -s http://history.takaya-buri.ts.net:8427/api/v1/query --data-urlencode \
   'query=time() - last_over_time(history_backup_last_success_timestamp_seconds[30d])' \
   | jq '.data.result[] | [.metric.store, .value[1]]'
+curl -s http://history.takaya-buri.ts.net:8427/api/v1/query --data-urlencode \
+  'query=last_over_time(history_backup_repository_bytes[2d])' | jq '.data.result[0].value[1]'
 ```
 
 Both stores must be listed, each under 90,000 seconds. A missing store has
-not finished a backup in 30 days.
+not finished a backup in 30 days. The repository size must stay well below
+the quota.
 
 ## Restore
 
-On a new or repaired host, with the stores' data directories empty and the
-backup key in place (`/var/lib/private/.history-backup/s3.env`, "Install",
-step 7).
-
-Restore onto a disk **without** the ready marker (a new data disk, or
-remove it first with `rm /var/lib/private/.history-ready` and stop both
-stores): without it the stores stay down, black's shippers keep buffering
-(2 GiB each), and no nightly backup overwrites the copy being restored.
-Create the marker and start the stores only when both restores are done
-and checked.
+On a fresh or repaired host, with the stores stopped, the ready marker
+absent (black's shippers keep buffering and no nightly backup runs) and
+the key and password in place ("Install", step 8). Tested on 2026-12-16
+against a local repository with the pinned VictoriaMetrics, VictoriaLogs
+and restic: both stores started on the restored directories and answered
+with every series and log line; not yet against Garage.
 
 Both stores run as a dynamic user. systemd hands a state directory to that
-user recursively only when the directory's owner is wrong, so every restore
-ends with root owning the store and starts it again.
-
-VictoriaMetrics (from `latest`, or a weekly copy):
+user recursively only when the directory's owner is wrong, so the restore
+ends with root owning the stores and starts them again.
 
 ```bash
 ssh root@history
 set -euo pipefail   # a failed restore must not start an empty store
-systemctl stop victoriametrics
-set -a; . /var/lib/private/.history-backup/s3.env; set +a
-export AWS_REGION=eu-central-3
-vmrestore -src=s3://modus-history-backups/victoriametrics/latest \
-  -customS3Endpoint=https://s3.eu-central-3.ionoscloud.com \
-  -storageDataPath=/var/lib/private/victoriametrics
-chown -R root:root /var/lib/private/victoriametrics
-```
-
-VictoriaLogs, all partitions on a new host, or the days to repair on an
-existing one:
-
-```bash
-set -euo pipefail
-set -a; . /var/lib/private/.history-backup/s3.env; set +a
-export RCLONE_S3_PROVIDER=IONOS RCLONE_S3_ENDPOINT=https://s3.eu-central-3.ionoscloud.com \
-  RCLONE_S3_REGION=eu-central-3 RCLONE_S3_ENV_AUTH=true RCLONE_CONFIG=/dev/null
-# complete/<day> names the generation of that day to restore.
-days=$(rclone lsf :s3:modus-history-backups/victorialogs/complete/)
-[ -n "$days" ] || { echo "no partitions in the backup"; exit 1; }
-systemctl stop victorialogs        # must succeed (stopping a stopped unit does)
-if systemctl is-active --quiet victorialogs; then echo "victorialogs still running: stop"; exit 1; fi
-for day in $days; do   # or only the days to repair
-  gen=$(rclone cat ":s3:modus-history-backups/victorialogs/complete/$day")
-  [[ "$gen" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "$day: bad generation '$gen': stop"; exit 1; }
-  # A missing prefix would list as empty and sync would delete the local
-  # partition: the generation must hold its metadata.
-  files=$(rclone lsf -R ":s3:modus-history-backups/victorialogs/partitions/$day/$gen/")
-  grep -q 'parts.json$' <<<"$files" || { echo "$day: generation $gen is missing or empty: stop"; exit 1; }
-  rclone sync ":s3:modus-history-backups/victorialogs/partitions/$day/$gen" "/var/lib/private/victorialogs/partitions/$day"
+systemctl stop victoriametrics victorialogs
+rm -f /var/lib/private/.history-ready
+history-restic snapshots --host history --latest 3
+# Only into empty store directories: a repair moves the broken ones away
+# first (or deletes them, if the disk has no room for both and the latest
+# snapshot is recent).
+for store in victoriametrics victorialogs; do
+  d=/var/lib/private/$store
+  [ ! -e "$d" ] || [ -z "$(ls -A "$d")" ] || { echo "$d is not empty: stop"; exit 1; }
 done
-chown -R root:root /var/lib/private/victorialogs
-```
-
-Then, with both restored:
-
-```sh
+# The snapshot holds both stores under the backup's fixed path.
+history-restic restore latest:/run/history-backup/stage/victoriametrics --host history \
+  --target /var/lib/private/victoriametrics
+history-restic restore latest:/run/history-backup/stage/victorialogs --host history \
+  --target /var/lib/private/victorialogs
+chown -R root:root /var/lib/private/victoriametrics /var/lib/private/victorialogs
 touch /var/lib/private/.history-ready
-systemctl start victoriametrics victorialogs
+systemctl start victoriametrics victorialogs vmauth-query
 ```
 
-With `set -euo pipefail` (bash), a failed listing or transfer stops before VictoriaLogs
-starts again; fix the cause and run it again (rclone skips what is there).
+A single day of logs: restore only
+`latest:/run/history-backup/stage/victorialogs/partitions/<YYYYMMDD>` into
+a stopped VictoriaLogs' `partitions/<YYYYMMDD>`.
 
-## Grow the data disk
-
-1. Raise `data_volume_gb` in the june stack and apply. IONOS grows a block
-   storage volume while it is attached (never shrinks it).
-2. On the host, grow the partition and the file system, online:
-
-   ```sh
-   ssh root@history
-   part=$(readlink -f /dev/disk/by-label/history-data)
-   disk=/dev/$(lsblk -no pkname "$part")
-   growpart "$disk" 1
-   resize2fs "$part"
-   df -h /var/lib/private
-   ```
+Without the password from the password manager, the repository cannot be
+read by anyone, MODUS included.
