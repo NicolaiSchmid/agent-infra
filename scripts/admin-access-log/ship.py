@@ -43,6 +43,9 @@ AUDIT_KEY = 'admin_exec'
 # Entries newer than this stay for the next run, so that every record of one
 # audit event (SYSCALL, EXECVE, CWD, ...) lands in the same batch.
 SETTLE_SECONDS = 5
+# The kernel writes all records of one audit event at once; when the cap cuts
+# a read, audit records this close to its end wait for the next batch.
+GROUP_WINDOW = 2_000_000
 MAX_ENTRIES = 5000
 MAX_BATCHES = 50
 # One command's argv is cut at this many characters in total.
@@ -80,8 +83,12 @@ def field(entry, name):
     return value
 
 
+def realtime(entry):
+    return int(field(entry, '_SOURCE_REALTIME_TIMESTAMP') or field(entry, '__REALTIME_TIMESTAMP'))
+
+
 def iso(entry):
-    usec = int(field(entry, '_SOURCE_REALTIME_TIMESTAMP') or field(entry, '__REALTIME_TIMESTAMP'))
+    usec = realtime(entry)
     stamp = dt.datetime.fromtimestamp(usec // 1_000_000, dt.timezone.utc)
     return stamp.strftime('%Y-%m-%dT%H:%M:%S') + f'.{usec % 1_000_000 // 1000:03d}Z'
 
@@ -262,16 +269,20 @@ def line(host, at, kind, actor, detail):
             'actor': actor if actor is not None else 'unknown', 'detail': detail}
 
 
-def read_entries(cursor, first_run_since, now):
-    """Up to MAX_ENTRIES journal entries after the cursor, settled for SETTLE_SECONDS.
+def read_entries(cursor, since, now):
+    """Up to MAX_ENTRIES journal entries after the cursor (or since the epoch
+    second `since` on the first run), settled for SETTLE_SECONDS.
 
     Returns (entries, more): more is True when the cap cut the read short. Then
-    the trailing audit event is left for the next batch, so its records stay
-    together.
+    every audit record of the last GROUP_WINDOW microseconds, and whatever
+    follows it, is left for the next batch, so the records of one audit event
+    (written together, possibly interleaved with others) stay in one batch.
     """
-    args = ['journalctl', '--output=json', '--no-pager', '--quiet',
+    # --all: without it journalctl prints null for fields over 4096 bytes,
+    # which would drop a long command's EXECVE record.
+    args = ['journalctl', '--output=json', '--all', '--no-pager', '--quiet',
             f'--until=@{int(now) - SETTLE_SECONDS}']
-    args.append(f'--after-cursor={cursor}' if cursor else f'--since=@{int(now) - first_run_since}')
+    args.append(f'--after-cursor={cursor}' if cursor else f'--since=@{since}')
     proc = subprocess.Popen(args + JOURNAL_MATCHES, stdout=subprocess.PIPE, text=True)
     entries, more = [], False
     try:
@@ -288,15 +299,11 @@ def read_entries(cursor, first_run_since, now):
     if not more and status != 0:
         raise SystemExit(f'journalctl exited {status}')
     if more:
-        last = entries[-1]
-        if field(last, '_TRANSPORT') == 'audit':
-            key = (field(last, '_BOOT_ID'), field(last, '_AUDIT_ID'))
-            cut = len(entries)
-            while cut > 0 and field(entries[cut - 1], '_TRANSPORT') == 'audit' and \
-                    (field(entries[cut - 1], '_BOOT_ID'), field(entries[cut - 1], '_AUDIT_ID')) == key:
-                cut -= 1
-            if cut > 0:
-                entries = entries[:cut]
+        edge = realtime(entries[-1]) - GROUP_WINDOW
+        cut = next((i for i, e in enumerate(entries)
+                    if field(e, '_TRANSPORT') == 'audit' and realtime(e) >= edge), len(entries))
+        if cut > 0:  # a full batch inside one window is kept whole
+            entries = entries[:cut]
     return entries, more
 
 
@@ -344,13 +351,13 @@ def put(args, credentials, key, body):
     return result.stdout.strip()
 
 
-def save_cursor(state, cursor):
-    tmp = state / 'cursor.tmp'
+def save(path, text):
+    tmp = path.with_name(path.name + '.tmp')
     with open(tmp, 'w') as f:
-        f.write(cursor)
+        f.write(text)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, state / 'cursor')
+    os.replace(tmp, path)
 
 
 def main(argv=None):
@@ -367,11 +374,17 @@ def main(argv=None):
         raise SystemExit('Host name must be lower-case letters, digits and dashes')
     credentials = read_credentials(args.credentials)
     cursor_file = args.state / 'cursor'
+    # The first run's start is fixed once, so retries while the store is
+    # unreachable do not let the oldest entries slide out of the window.
+    since_file = args.state / 'since'
+    if not cursor_file.exists() and not since_file.exists():
+        save(since_file, str(int(time.time()) - args.first_run_since))
     shipped = 0
     for _ in range(MAX_BATCHES):
         cursor = cursor_file.read_text().strip() if cursor_file.exists() else None
+        since = None if cursor else int(since_file.read_text().strip())
         now = time.time()
-        entries, more = read_entries(cursor, args.first_run_since, now)
+        entries, more = read_entries(cursor, since, now)
         if not entries:
             break
         batch = events(entries, args.host)
@@ -383,7 +396,7 @@ def main(argv=None):
             if status != '200':
                 raise SystemExit(f'Upload of {len(batch)} events answered {status or "no response"}; cursor kept')
             shipped += len(batch)
-        save_cursor(args.state, field(entries[-1], '__CURSOR'))
+        save(cursor_file, field(entries[-1], '__CURSOR'))
         if not more:
             break
     print(f'shipped {shipped} events')

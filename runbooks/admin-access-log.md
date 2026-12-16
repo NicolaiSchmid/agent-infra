@@ -68,7 +68,8 @@ Only entries from these journal sources are read: `_TRANSPORT=audit` and the
 syslog identifiers `sshd`, `sshd-session`, `sshd-auth`, `sudo`, `su`, `nixos`
 and `tailscaled`. A syslog line counts only if the journal records it from uid
 0; anyone can log under those names. Entries younger than 5 seconds wait for
-the next run so that all records of one audit event land in one batch.
+the next run so that all records of one audit event land in one batch; when
+a batch hits its cap, the audit records of its last 2 seconds wait too.
 
 ### Event format
 
@@ -233,9 +234,11 @@ tailnet stays) before this log can carry the promise.
 
 - Backlog after an outage: each run ships up to 50 objects of at most 5,000
   journal entries and continues next minute; the cursor never skips.
-- First run on a new host ships the last 24 hours (`firstRunSince`).
-- Reset is never needed; deleting `/var/lib/private/admin-access-log/cursor`
-  re-ships the last 24 hours as new objects (duplicates, never loss).
+- First run on a new host ships the last 24 hours (`firstRunSince`). That
+  start is written to `/var/lib/private/admin-access-log/since` once, so
+  failed uploads before the first success do not move it.
+- Reset is never needed; deleting both `cursor` and `since` there re-ships
+  the last 24 hours as new objects (duplicates, never loss).
 - Extracts for a client or an auditor: read key, `aws s3 sync` of the prefix
   and day range, `jq` filter. The read key never goes onto a server.
 

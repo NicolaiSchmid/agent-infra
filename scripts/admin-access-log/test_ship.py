@@ -202,15 +202,30 @@ class MainTest(unittest.TestCase):
             self.assertEqual((Path(d) / 'cursor').read_text(), 'c-pam_unix')
             self.assertTrue(any(a.startswith('--since=@') for a in journal.calls[0]))
 
-    def test_cap_keeps_an_audit_event_together(self):
-        records = [syslog('sshd', f'Invalid user u{i} from 1.2.3.4 port {i}') for i in range(3)]
-        records[0]['__CURSOR'], records[1]['__CURSOR'], records[2]['__CURSOR'] = 'c0', 'c1', 'c2'
-        journal = FakeJournal(records + exec_records('90'))
+    def test_cap_keeps_interleaved_audit_events_together(self):
+        early = str(int(T) - 10_000_000)
+        records = [syslog('sshd', f'Invalid user u{i} from 1.2.3.4 port {i}', __REALTIME_TIMESTAMP=early,
+                          __CURSOR=f'c{i}') for i in range(3)]
+        a, b = exec_records('90'), exec_records('91')
+        # Two commands' records interleaved, a syslog line between them.
+        tail = [a[0], b[0], syslog('sshd', 'Invalid user mid from 1.2.3.4 port 9', __CURSOR='cm'),
+                a[1], b[1], a[2], b[2], a[3], b[3]]
+        journal = FakeJournal(records + tail)
         with tempfile.TemporaryDirectory() as d, patch.object(ship, 'MAX_ENTRIES', 5):
-            puts = self.run_main(d, journal, ['200', '200'])
-        kinds = [[json.loads(x)['kind'] for x in body.splitlines()] for _, _, body in puts]
-        self.assertEqual(kinds, [['ssh_login_failed'] * 3, ['root_command']])
+            puts = self.run_main(d, journal, ['200', '200', '200'])
+        shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
+        self.assertEqual(sorted(e['kind'] for e in shipped), ['root_command'] * 2 + ['ssh_login_failed'] * 4)
+        self.assertTrue(all(e['detail']['argv'] == ['ls', '-la'] for e in shipped if e['kind'] == 'root_command'))
 
+    def test_first_run_start_survives_failed_uploads(self):
+        journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5')])
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(ship.time, 'time', return_value=1_000_000.0), self.assertRaises(SystemExit):
+                self.run_main(d, journal, ['500'])
+            with patch.object(ship.time, 'time', return_value=1_090_000.0):
+                self.run_main(d, journal, ['200'])
+        since = [a for call in journal.calls for a in call if a.startswith('--since=')]
+        self.assertEqual(since, ['--since=@913600', '--since=@913600'])
 
 if __name__ == '__main__':
     unittest.main()
