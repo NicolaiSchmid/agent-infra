@@ -227,5 +227,19 @@ class MainTest(unittest.TestCase):
         since = [a for call in journal.calls for a in call if a.startswith('--since=')]
         self.assertEqual(since, ['--since=@913600', '--since=@913600'])
 
+    def test_cap_inside_a_burst_of_commands(self):
+        # A batch that starts with audit records and ends mid-event.
+        journal = FakeJournal([r for i in range(4) for r in exec_records(str(100 + i))])
+        with tempfile.TemporaryDirectory() as d, patch.object(ship, 'MAX_ENTRIES', 6):
+            puts = self.run_main(d, journal, ['200'] * 4)
+        shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
+        self.assertEqual(len(shipped), 4)
+
+    def test_curl_error_after_200_is_a_failed_upload(self):
+        done = subprocess.CompletedProcess([], 18, stdout='200', stderr='')
+        args = type('A', (), {'region': 'r', 'endpoint': 'https://e', 'bucket': 'b'})()
+        with patch.object(ship.subprocess, 'run', return_value=done):
+            self.assertEqual(ship.put(args, ('k', 's'), 'host/x', b'{}\n'), '')
+
 if __name__ == '__main__':
     unittest.main()

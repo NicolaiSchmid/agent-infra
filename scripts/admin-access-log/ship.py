@@ -43,9 +43,6 @@ AUDIT_KEY = 'admin_exec'
 # Entries newer than this stay for the next run, so that every record of one
 # audit event (SYSCALL, EXECVE, CWD, ...) lands in the same batch.
 SETTLE_SECONDS = 5
-# The kernel writes all records of one audit event at once; when the cap cuts
-# a read, audit records this close to its end wait for the next batch.
-GROUP_WINDOW = 2_000_000
 MAX_ENTRIES = 5000
 MAX_BATCHES = 50
 # One command's argv is cut at this many characters in total.
@@ -269,14 +266,31 @@ def line(host, at, kind, actor, detail):
             'actor': actor if actor is not None else 'unknown', 'detail': detail}
 
 
+def incomplete_from(entries):
+    """Index of the first record of the earliest syscall event that lacks its
+    PROCTITLE record, the last one the kernel writes for it; len() if none."""
+    first, started, done = {}, set(), set()
+    for i, entry in enumerate(entries):
+        if field(entry, '_TRANSPORT') != 'audit':
+            continue
+        key = (field(entry, '_BOOT_ID'), field(entry, '_AUDIT_ID'))
+        first.setdefault(key, i)
+        kind = field(entry, '_AUDIT_TYPE_NAME')
+        if kind == 'SYSCALL':
+            started.add(key)
+        elif kind == 'PROCTITLE':
+            done.add(key)
+    return min((first[k] for k in started - done), default=len(entries))
+
+
 def read_entries(cursor, since, now):
     """Up to MAX_ENTRIES journal entries after the cursor (or since the epoch
     second `since` on the first run), settled for SETTLE_SECONDS.
 
     Returns (entries, more): more is True when the cap cut the read short. Then
-    every audit record of the last GROUP_WINDOW microseconds, and whatever
-    follows it, is left for the next batch, so the records of one audit event
-    (written together, possibly interleaved with others) stay in one batch.
+    the read ends before the first syscall event whose records are not all in
+    yet, so the records of one command (possibly interleaved with others)
+    stay in one batch.
     """
     # --all: without it journalctl prints null for fields over 4096 bytes,
     # which would drop a long command's EXECVE record.
@@ -299,10 +313,8 @@ def read_entries(cursor, since, now):
     if not more and status != 0:
         raise SystemExit(f'journalctl exited {status}')
     if more:
-        edge = realtime(entries[-1]) - GROUP_WINDOW
-        cut = next((i for i, e in enumerate(entries)
-                    if field(e, '_TRANSPORT') == 'audit' and realtime(e) >= edge), len(entries))
-        if cut > 0:  # a full batch inside one window is kept whole
+        cut = incomplete_from(entries)
+        if cut > 0:  # one event never fills a batch; keep it whole if it does
             entries = entries[:cut]
     return entries, more
 
@@ -347,7 +359,9 @@ def put(args, credentials, key, body):
              f'{args.endpoint.rstrip("/")}/{args.bucket}/{key}'],
             input=f'user = "{key_id}:{secret}"\n', capture_output=True, text=True)
     if result.returncode != 0:
+        # A transfer error counts as a failed upload even after a 200.
         print(f'curl exited {result.returncode}', file=sys.stderr)
+        return ''
     return result.stdout.strip()
 
 

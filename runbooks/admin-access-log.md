@@ -69,7 +69,8 @@ syslog identifiers `sshd`, `sshd-session`, `sshd-auth`, `sudo`, `su`, `nixos`
 and `tailscaled`. A syslog line counts only if the journal records it from uid
 0; anyone can log under those names. Entries younger than 5 seconds wait for
 the next run so that all records of one audit event land in one batch; when
-a batch hits its cap, the audit records of its last 2 seconds wait too.
+a batch hits its cap, it ends before the first command whose audit records
+are not all in yet (the kernel writes PROCTITLE last).
 
 ### Event format
 
