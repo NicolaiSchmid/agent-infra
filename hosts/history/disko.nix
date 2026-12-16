@@ -1,4 +1,4 @@
-# The IONOS SE VPS's only disk (60 GB NVMe on VPS S+): the operating system
+# The IONOS SE VPS's only disk (120 GB NVMe on VPS M+): the operating system
 # and the history (/var/lib/private, stores.nix) share one ext4 root. There
 # is no separate data volume, so disko formats the history too whenever it
 # runs: only nixos-anywhere runs it, and only on a host proven to hold no

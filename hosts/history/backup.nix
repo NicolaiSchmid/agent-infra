@@ -146,7 +146,7 @@ in {
   systemd.services.history-backup = {
     description = "Back up both history stores into black's Garage (restic)";
     # Go collects before the unit's MemoryMax.
-    environment.GOMEMLIMIT = "320MiB";
+    environment.GOMEMLIMIT = "640MiB";
     # Requisite, not Requires: a backup runs only against stores that are
     # up, and never starts one, which may be stopped for a restore.
     after = ["victoriametrics.service" "victorialogs.service" "network-online.target" "tailscaled.service"];
@@ -164,7 +164,7 @@ in {
       CacheDirectoryMode = "0700";
       Nice = 10;
       IOSchedulingClass = "idle";
-      MemoryMax = "384M";
+      MemoryMax = "768M";
       TimeoutStartSec = "6h";
     };
   };

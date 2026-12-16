@@ -21,17 +21,24 @@ legal follow-up is OP-51 in the june repository's
 
 ## Size and cost
 
-VPS S+ from https://www.ionos.de/server/vps (checked 2026-12-16): 1 vCore,
-2 GB RAM, 60 GB NVMe, unlimited traffic, one IPv4 address included,
-monthly cancellable.
+VPS M+ from https://www.ionos.de/server/vps (checked 2026-12-16): 2 vCores,
+4 GB RAM, 120 GB NVMe, unlimited traffic, one IPv4 address included,
+monthly cancellable. Decided by Nicolai Schmid on 2026-12-16: M+ rather
+than S+, for breathing room and because the next wave of sources (below)
+lands here too, and a VPS+ plan probably cannot change in place.
 
 | Item | Cost |
 |---|---|
-| VPS S+ | 5 EUR a month incl. VAT, plus 10 EUR setup once |
+| VPS M+ | 12 EUR a month incl. VAT, plus 10 EUR setup once |
 | IPv4 | included |
 | Traffic | included |
 | Backups | on black's Garage, no extra cost (black's disk, bounded by the bucket quota) |
-| **Total** | **5 EUR a month** |
+| **Total** | **12 EUR a month** |
+
+**Future sources.** The wasc.me, nunc.immo and Attaché deployments are
+planned to ship here as well; nothing is built for them. Each needs its
+own legal check before its logs ship: wasc.me and Nunc may not be MODUS's
+own processing.
 
 **Memory.** Every long-running unit has a hard cgroup limit, and the
 stores' queries are bounded in number and size (`hosts/history/stores.nix`,
@@ -39,24 +46,26 @@ stores' queries are bounded in number and size (`hosts/history/stores.nix`,
 
 | Unit | `MemoryMax` | Inside it |
 |---|---|---|
-| VictoriaMetrics | 640M | caches 256 MiB; 2 queries at a time, the next waits 10 s; 128 MiB and 100,000 series per query |
-| VictoriaLogs | 448M | caches 160 MiB; 2 queries at a time, the next waits 10 s |
-| vmauth (query port) | 64M | 8 requests in flight |
-| node exporter | 48M | |
-| restic backup, 02:30 UTC | 384M | `GOMEMLIMIT` 320 MiB |
-| OS, tailscaled, sshd, journald | none | about 200 MB |
+| VictoriaMetrics | 1280M | `GOMEMLIMIT` 1100 MiB; caches 512 MiB; 4 queries at a time, the next waits 10 s; 256 MiB and 200,000 series per query |
+| VictoriaLogs | 896M | `GOMEMLIMIT` 760 MiB; caches 320 MiB; 4 queries at a time, the next waits 10 s |
+| vmauth (query port) | 128M | 16 requests in flight |
+| node exporter | 96M | |
+| restic backup, 02:30 UTC | 768M | `GOMEMLIMIT` 640 MiB |
+| OS, tailscaled, sshd, journald | none | about 300 MB |
 
-The limits add up to about 1.8 GB with everything at its peak at once;
+The limits add up to about 3.5 GB with everything at its peak at once;
 zram (half the RAM, compressed) is the cushion. Why that is enough:
-ingestion is small (black's metrics every 15 s, about 1 KB of memory per
-active series, and black's log rate), so the stores' caches only make
-queries faster. What can be large is an agent's long-range query: it fails
-with an error naming the limit (VictoriaMetrics), or at worst the store's
-cgroup limit restarts that one store (VictoriaLogs has no per-query memory
-limit), while black's shippers buffer. Builds never run here: every switch
-builds on Atlas (`--build-host localhost`).
+ingestion is small (metrics every 15 s, about 1 KB of memory per active
+series, and the sources' log rate), so the stores' caches only make
+queries faster. What can be large is an agent's long-range query. In
+VictoriaMetrics it fails with an error naming the limit. VictoriaLogs has
+no per-query memory limit: Go collects hard as it nears `GOMEMLIMIT`, and
+past `MemoryMax` the kernel ends that one store, which restarts while
+black's shippers buffer; the agent sees a broken connection, the host
+stays up. Builds never run here: every switch builds on Atlas
+(`--build-host localhost`).
 
-Signals for the next size (VPS M+: 2 vCores, 4 GB, 120 GB, 12 EUR a month
+Signals for the next size (VPS L+: 4 vCores, 8 GB, 240 GB, 22 EUR a month
 incl. VAT on the same page, checked 2026-12-16):
 
 - the disk passes 80 % ("Disk");
@@ -71,18 +80,20 @@ incl. VAT on the same page, checked 2026-12-16):
 **A larger VPS is a new VPS.** IONOS's help page "Important information on
 upgrading your VPS" says "With VPS+ contracts, it is not possible to change
 the plan" (checked 2026-12-16), while the same page promises an in-place
-upgrade with the disk kept and grown for its regular VPS. Whether the S+
+upgrade with the disk kept and grown for its regular VPS. Whether the M+
 on the product page is such a VPS+ contract is not stated; check in the
 Cloud Panel after ordering whether it offers an upgrade. Until that is
 known, plan the move as "Move to a new VPS" below.
 
 ## Disk
 
-One 60 GB disk for the OS and the history (`hosts/history/disko.nix`); the
-OS, its Nix store and two weeks of generations take a few GB. The earlier
-estimate was about 60 GB of metrics and 10 to 20 GB of logs a year, so the
-disk reaches 80 % within months: measure the real rate from the first weeks
-(query below) and order the next size before 80 %.
+One 120 GB disk for the OS and the history (`hosts/history/disko.nix`);
+the OS, its Nix store and two weeks of generations take a few GB, so 80 %
+is about 92 GB of history. The earlier estimate for black alone was about
+60 GB of metrics and 10 to 20 GB of logs a year, so black alone reaches
+80 % in a little over a year; the planned sources shorten that. Measure the
+real rate from the first weeks (query below) and order the next size
+before 80 %.
 
 - **Visible before 80 %.** The node exporter on the history host
   (`configuration.nix`) is scraped over the tailnet by black's hostnet
@@ -113,7 +124,7 @@ disk reaches 80 % within months: measure the real rate from the first weeks
 
 Nicolai's steps, in order. Nothing here has been applied.
 
-1. **Order the VPS.** At https://www.ionos.de/server/vps, VPS S+:
+1. **Order the VPS.** At https://www.ionos.de/server/vps, VPS M+:
    location Germany (record the data center the Cloud Panel shows), image
    Ubuntu (current LTS), the admin SSH key (`modules/keys.nix`, `admin`).
    Note the public IPv4 address.
@@ -162,7 +173,7 @@ Nicolai's steps, in order. Nothing here has been applied.
 5. **Prove the target is fresh.** nixos-anywhere formats the whole disk:
    history included. The target must be the Ubuntu image just ordered: its
    address the one the Cloud Panel shows for the new VPS (compare by eye,
-   not from memory or shell history), one disk of about 60 GB that is
+   not from memory or shell history), one disk of about 120 GB that is
    `osDisk` in `hosts/history/ports.nix` (`/dev/vda`; if not, change
    `osDisk` in a commit and install that revision), Ubuntu installed
    minutes ago, and nothing else on it. Anything else stops:
@@ -296,7 +307,9 @@ nowhere else. Only a run in which restic read every file tags its snapshot
 `complete`; kept are 14 daily and 8 weekly complete snapshots, and restores
 take only complete ones. A metadata check runs on Sundays. The bucket has a quota (`hosts/history/ports.nix`, `backup.quota`)
 so the history can never fill black's disk (96 % full on 2026-12-15); a run
-over the quota fails, and the freshness check below shows it. Raise the
+over the quota fails, and the freshness check below shows it. It is well
+below what the 120 GB disk can hold, and fills sooner once the planned
+sources ship here ("Size and cost"). Raise the
 quota by commit as black frees space (the bare-metal move frees black's
 June data; june repository, `.plans/2026-12-16-ionos-bare-metal-host.md`).
 If black cannot hold it at all, black's Hetzner Storage Box

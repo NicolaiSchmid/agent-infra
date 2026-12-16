@@ -19,7 +19,7 @@
   # bucket has a size quota, so the history can never fill black's disk
   # (96 % full on 2026-12-15): a backup over it fails, visibly
   # (runbooks/history-host.md, "Backups"). Raised by commit as black frees
-  # space.
+  # space; it fills sooner once more sources ship to the history host.
   backup = {
     blackHost = "black.takaya-buri.ts.net";
     garageProxyPort = 3910;

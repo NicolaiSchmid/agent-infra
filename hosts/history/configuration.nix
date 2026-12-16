@@ -1,4 +1,4 @@
-# The history host: an IONOS SE VPS S+ (1 vCore, 2 GB, 60 GB NVMe), ordered
+# The history host: an IONOS SE VPS M+ (2 vCores, 4 GB, 120 GB NVMe), ordered
 # once by hand (runbooks/history-host.md, "Install"), that keeps the full
 # history of black's metrics (VictoriaMetrics) and logs (VictoriaLogs),
 # shipped from black over the tailnet (hosts/black/history-shipping.nix).
@@ -98,11 +98,11 @@ in {
     openFirewall = false;
     extraFlags = ["--collector.filesystem.mount-points-exclude=^/.+"];
   };
-  systemd.services.prometheus-node-exporter.serviceConfig.MemoryMax = "48M";
+  systemd.services.prometheus-node-exporter.serviceConfig.MemoryMax = "96M";
 
   environment.systemPackages = with pkgs; [curl e2fsprogs htop jq];
 
-  # Half of the 2 GB as compressed swap: room for a query peak or a backup
+  # Half of the 4 GB as compressed swap: room for a query peak or a backup
   # beside the stores' limits (stores.nix), never a reason to raise them.
   zramSwap = {
     enable = true;

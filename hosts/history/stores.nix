@@ -7,7 +7,7 @@
 # The NixOS modules run both with DynamicUser, so their state lives in
 # /var/lib/private/<name>.
 #
-# Memory: the VPS S+ has 2 GB and zram (configuration.nix). Each store has
+# Memory: the VPS M+ has 4 GB and zram (configuration.nix). Each store has
 # a cache budget and a hard cgroup limit, and queries are bounded in number
 # and size, so an agent's oversized query fails with an error (or, at
 # worst, restarts that one store) instead of taking the host down. The
@@ -37,16 +37,16 @@ in {
       "-search.maxPointsPerTimeseries=120000"
       # Caches, explicitly, inside the unit's MemoryMax below; the rest is
       # for ingestion and queries.
-      "-memory.allowedBytes=256MiB"
-      # Two queries at a time, the next waits up to 10 s, then gets an
-      # error. Each query may hold at most 128 MiB of intermediate results
-      # and touch at most 100,000 series, else it fails with an error
+      "-memory.allowedBytes=512MiB"
+      # Four queries at a time, the next waits up to 10 s, then gets an
+      # error. Each query may hold at most 256 MiB of intermediate results
+      # and touch at most 200,000 series, else it fails with an error
       # naming the limit; black exports fewer series than that
       # (runbooks/black-metrics.md, "Resources").
-      "-search.maxConcurrentRequests=2"
+      "-search.maxConcurrentRequests=4"
       "-search.maxQueueDuration=10s"
-      "-search.maxMemoryPerQuery=128MiB"
-      "-search.maxUniqueTimeseries=100000"
+      "-search.maxMemoryPerQuery=256MiB"
+      "-search.maxUniqueTimeseries=200000"
       # Stop taking writes while 3 GB are left, before the disk is full:
       # vmagent on black buffers and the pager reports the failed sends
       # (runbooks/observability.md, "Delivery"). The early warning at 80 %
@@ -69,12 +69,13 @@ in {
       # The largest line VictoriaLogs takes (default 256 KiB); black's Vector
       # cuts a function log's lines above 1.5 MB (history-shipping.nix).
       "-insert.maxLineSizeBytes=2MB"
-      # As for VictoriaMetrics: caches, two queries at a time, 10 s of
-      # queueing. VictoriaLogs has no per-query memory limit; MemoryMax is
-      # its bound, and `| limit` and a bounded `_time` keep queries small
+      # As for VictoriaMetrics: caches, four queries at a time, 10 s of
+      # queueing. VictoriaLogs has no per-query memory limit: GOMEMLIMIT
+      # makes Go collect hard before MemoryMax, and MemoryMax is the bound
+      # (below); `| limit` and a bounded `_time` keep queries small
       # (runbooks/observability.md).
-      "-memory.allowedBytes=160MiB"
-      "-search.maxConcurrentRequests=2"
+      "-memory.allowedBytes=320MiB"
+      "-search.maxConcurrentRequests=4"
       "-search.maxQueueDuration=10s"
       # After VictoriaMetrics stops at 3 GB, logs stop at 2 GB: the OS
       # keeps its room.
@@ -88,10 +89,16 @@ in {
     unitConfig.ConditionPathExists = ports.readyMarker;
     # A query over the limit kills only this store, which restarts
     # (Restart=on-failure from the module); black's vmagent buffers meanwhile.
-    serviceConfig.MemoryMax = "640M";
+    # Go collects hard before that (GOMEMLIMIT below MemoryMax).
+    environment.GOMEMLIMIT = "1100MiB";
+    serviceConfig.MemoryMax = "1280M";
   };
   systemd.services.victorialogs = {
     unitConfig.ConditionPathExists = ports.readyMarker;
-    serviceConfig.MemoryMax = "448M";
+    # The only bound on one oversized log query: Go collects hard first, then
+    # the kernel ends this store alone, which restarts while Vector buffers;
+    # the agent gets a broken connection, never a stalled host.
+    environment.GOMEMLIMIT = "760MiB";
+    serviceConfig.MemoryMax = "896M";
   };
 }
