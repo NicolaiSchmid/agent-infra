@@ -75,6 +75,14 @@ class EventsTest(unittest.TestCase):
         e = self.one(exec_records('83', argv='argc=2 a0="echo" a1_len=6 a1[0]=616263'))
         self.assertNotIn('argv_incomplete', e['detail'])
 
+    def test_forced_split_halves_are_both_marked(self):
+        first, rest = exec_records('600')[:2], exec_records('600')[2:]
+        a = self.one(first)['detail']
+        self.assertEqual((a['argv'], a['records_incomplete']), (['ls', '-la'], True))
+        b = self.one(rest)['detail']
+        self.assertEqual((b['argv'], b['syscall_missing'], b['cwd'], b['proctitle']),
+                         (None, True, '/root', 'ls -la'))
+
     def test_long_argv_is_cut(self):
         big = 'x' * (ship.MAX_ARGV_CHARS + 10)
         e = self.one(exec_records('79', argv=f'argc=2 a0="sh" a1="{big}"'))
@@ -153,6 +161,7 @@ class EventsTest(unittest.TestCase):
             syslog('sudo', 'pam_unix(sudo:session): session opened for user root(uid=0) by nicolai(uid=1000)'),
             syslog('su', 'pam_unix(su:session): session opened for user root(uid=0) by nicolai(uid=1000)'),
             syslog('sudo', 'nicolai : (command continued) --long-flag value'),
+            syslog('sudo', 'nicolai : TTY=pts/0 ; PWD=/tmp/COMMAND=x ; USER=root ; COMMAND=/bin/id'),
         ], 'black')
         self.assertEqual(out[0]['detail'], {'tool': 'sudo', 'command': '/run/wrappers/bin/ls -la /root',
                                             'tty': 'pts/0', 'cwd': '/home/nicolai', 'target_user': 'root'})
@@ -160,7 +169,8 @@ class EventsTest(unittest.TestCase):
         self.assertEqual((out[2]['kind'], out[2]['actor'], out[2]['detail']),
                          ('sudo', 'nicolai', {'tool': 'su', 'target_user': 'root'}))
         self.assertEqual(out[3]['detail'], {'tool': 'sudo', 'command_continued': '--long-flag value'})
-        self.assertEqual(len(out), 4)
+        self.assertEqual((out[4]['detail']['cwd'], out[4]['detail']['command']), ('/tmp/COMMAND=x', '/bin/id'))
+        self.assertEqual(len(out), 5)
 
     def test_system_switch(self):
         top = '/nix/store/rs1v-nixos-system-black-26.05.20260707.0ad6f47'

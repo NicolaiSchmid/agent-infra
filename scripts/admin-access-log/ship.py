@@ -196,9 +196,10 @@ def root_command(entries):
     for entry in entries:
         by_type.setdefault(field(entry, '_AUDIT_TYPE_NAME') or '', []).append(field(entry, 'MESSAGE') or '')
     syscall = audit_fields((by_type.get('SYSCALL') or [''])[0])
-    if 'SYSCALL' not in by_type and 'EXECVE' in by_type:
-        # Only the admin_exec rule produces EXECVE records here; its SYSCALL
-        # record was lost (journald gets it first), so ship what is left.
+    if 'SYSCALL' not in by_type and by_type.keys() & {'EXECVE', 'CWD', 'PATH', 'PROCTITLE'}:
+        # Only the admin_exec rule produces syscall records here; its SYSCALL
+        # record was lost or sits in an earlier forced batch, so ship what
+        # is left.
         syscall = {'key': f'"{AUDIT_KEY}"'}
     if unquote(syscall.get('key', '')) != AUDIT_KEY:
         return None
@@ -222,6 +223,11 @@ def root_command(entries):
         detail['argv_incomplete'] = True
     if 'SYSCALL' not in by_type:
         detail['syscall_missing'] = True
+    if 'PROCTITLE' not in by_type:
+        detail['records_incomplete'] = True  # the kernel writes PROCTITLE last
+    if argv is None and 'PROCTITLE' in by_type:
+        title = audit_fields(by_type['PROCTITLE'][0]).get('proctitle', '')
+        detail['proctitle'] = raw_bytes(title).replace(b'\0', b' ').decode('utf-8', 'replace')
     return iso(entries[0]), 'root_command', user_name(auid), detail
 
 
@@ -296,9 +302,13 @@ def sudo_event(message):
     if sep and rest.startswith('(command continued) '):
         # sudo splits a long line; the rest of the command follows here.
         return 'sudo', user.strip(), {'tool': 'sudo', 'command_continued': rest[len('(command continued) '):]}
-    if not sep or 'COMMAND=' not in rest:
+    # COMMAND is the last field; search for it after USER= so a working
+    # directory holding "COMMAND=" does not end the fields early.
+    start = rest.find(' ; USER=')
+    at = rest.find(' ; COMMAND=', max(start, 0))
+    if not sep or at < 0:
         return None  # pam_unix session lines and the like; the COMMAND line covers them
-    head, _, command = rest.partition('COMMAND=')
+    head, command = rest[:at], rest[at + len(' ; COMMAND='):]
     detail = {'tool': 'sudo', 'command': command}
     for part in head.split(' ; '):
         part = part.strip()
