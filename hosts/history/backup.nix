@@ -19,7 +19,8 @@
 # changes a file's ctime, not its content. Restic deduplicates, so a run
 # uploads what changed since the last one.
 #
-# Kept: 14 daily and 8 weekly snapshots, pruned each night; a metadata check
+# Kept: 14 daily and 8 weekly complete snapshots (tagged `complete` only
+# when restic read every file), pruned each night; a metadata check
 # on Sundays. Each run records its finish in VictoriaMetrics as
 # history_backup_last_success_timestamp_seconds{store=...} and the
 # bucket's size as history_backup_repository_bytes, which the Garage quota
@@ -100,12 +101,26 @@
         mount --bind "$s" "${stage}/victorialogs/partitions/$day"
       done
 
-      history-restic backup --ignore-ctime --host history --tag nightly ${stage}
+      # restic saves a snapshot even when it could not read every file (exit
+      # 3): only a run that exits 0 tags its snapshot `complete`, and only
+      # complete snapshots are kept by the policy and restored.
+      summary=$(history-restic backup --json --ignore-ctime --host history --tag nightly ${stage} |
+        jq -c 'select(.message_type == "summary")')
+      id=$(jq -er '.snapshot_id' <<<"$summary")
+      history-restic tag --add complete "$id" >/dev/null
       release
       vm_snapshot=
       vl_snapshots=()
 
-      history-restic forget --host history --tag nightly --keep-daily 14 --keep-weekly 8 --prune
+      # Incomplete snapshots of earlier, failed runs go; complete ones by the
+      # policy.
+      incomplete=$(history-restic snapshots --json --host history --tag nightly |
+        jq -r '.[] | select((.tags // []) | index("complete") | not) | .id')
+      if [ -n "$incomplete" ]; then
+        # shellcheck disable=SC2086
+        history-restic forget $incomplete
+      fi
+      history-restic forget --host history --tag complete --keep-daily 14 --keep-weekly 8 --prune
       if [ "$(date -u +%u)" = 7 ]; then history-restic check; fi
 
       # What the bucket holds, as the quota counts it: packs, indexes and

@@ -249,21 +249,29 @@ nixos-rebuild never formats the disk; only nixos-anywhere does.
 A reinstall (a broken OS) and a move (a larger VPS, "Size and cost") both
 start from an empty disk and end with "Restore". Not rehearsed.
 
-1. While the old host still runs: a last backup,
-   `ssh root@history 'systemctl start history-backup'`, and check it
-   finished ("Backups").
-2. Stop the old stores (`systemctl stop victoriametrics victorialogs`):
+1. Hold black's writes while the old host still runs, so nothing is
+   accepted after the last backup: the stores stay up for the backup, and
    black's shippers buffer from here (2 GiB each,
-   `runbooks/observability.md`). For a move, remove the old node from the
-   tailnet so the new one gets the name `history`.
-3. A move: order the new VPS ("Install", steps 1 and 2). A reinstall:
+   `runbooks/observability.md`). The rule lives until the host goes down:
+
+   ```sh
+   ssh root@history 'iptables -I INPUT -i tailscale0 -p tcp -m multiport --dports 8428,9428 -j REJECT
+     ip6tables -I INPUT -i tailscale0 -p tcp -m multiport --dports 8428,9428 -j REJECT'
+   ```
+
+2. A last backup, `ssh root@history 'systemctl start history-backup'`, and
+   check it finished and is tagged `complete` ("Backups"). Then stop the
+   old stores (`systemctl stop victoriametrics victorialogs`).
+3. Remove the old node from the tailnet (admin console, Machines): a
+   reinstalled or new host enrolls as a new node, and gets the name
+   `history` only once the old one is gone.
+4. A move: order the new VPS ("Install", steps 1 and 2). A reinstall:
    reinstall the Ubuntu image in the Cloud Panel, which deletes everything
    on the disk.
-4. "Install", steps 4 to 6 and 8, with the existing restic password and
+5. "Install", steps 4 to 6 and 8, with the existing restic password and
    without `history-restic init` (the repository exists; black is already
-   switched), then "Restore", then
-   step 10. For a move, cancel the old VPS once the new one has passed a
-   night's backup.
+   switched), then "Restore", then step 10. For a move, cancel the old VPS
+   once the new one has passed a night's backup.
 
 ## Backups
 
@@ -271,8 +279,9 @@ Nightly at 02:30 UTC, `hosts/history/backup.nix`: one restic snapshot of
 both stores, encrypted on the host, into the bucket `history-backups` on
 black's Garage over the tailnet. black holds only ciphertext: the
 repository password is on the host and in the operator's password manager,
-nowhere else. Kept: 14 daily and 8 weekly snapshots; a metadata check on
-Sundays. The bucket has a quota (`hosts/history/ports.nix`, `backup.quota`)
+nowhere else. Only a run in which restic read every file tags its snapshot
+`complete`; kept are 14 daily and 8 weekly complete snapshots, and restores
+take only complete ones. A metadata check runs on Sundays. The bucket has a quota (`hosts/history/ports.nix`, `backup.quota`)
 so the history can never fill black's disk (96 % full on 2026-12-15); a run
 over the quota fails, and the freshness check below shows it. Raise the
 quota by commit as black frees space (the bare-metal move frees black's
@@ -285,7 +294,7 @@ one-line change of the repository; that is a decision, not done.
 key and password files (`snapshots`, `stats`, `check`, `restore`). Check:
 
 ```sh
-ssh root@history 'systemctl list-timers history-backup; systemctl status history-backup --no-pager | tail -20; history-restic snapshots --latest 3'
+ssh root@history 'systemctl list-timers history-backup; systemctl status history-backup --no-pager | tail -20; history-restic snapshots --tag complete --latest 3'
 curl -s http://history.takaya-buri.ts.net:8427/api/v1/query --data-urlencode \
   'query=time() - last_over_time(history_backup_last_success_timestamp_seconds[30d])' \
   | jq '.data.result[] | [.metric.store, .value[1]]'
@@ -315,7 +324,9 @@ ssh root@history
 set -euo pipefail   # a failed restore must not start an empty store
 systemctl stop victoriametrics victorialogs
 rm -f /var/lib/private/.history-ready
-history-restic snapshots --host history --latest 3
+# The newest snapshot restic read in full; both stores from that one.
+id=$(history-restic snapshots --json --host history --tag complete --latest 1 | jq -er '.[-1].short_id')
+history-restic snapshots "$id"
 # Only into empty store directories: a repair moves the broken ones away
 # first (or deletes them, if the disk has no room for both and the latest
 # snapshot is recent).
@@ -324,9 +335,9 @@ for store in victoriametrics victorialogs; do
   [ ! -e "$d" ] || [ -z "$(ls -A "$d")" ] || { echo "$d is not empty: stop"; exit 1; }
 done
 # The snapshot holds both stores under the backup's fixed path.
-history-restic restore latest:/run/history-backup/stage/victoriametrics --host history \
+history-restic restore "$id:/run/history-backup/stage/victoriametrics" \
   --target /var/lib/private/victoriametrics
-history-restic restore latest:/run/history-backup/stage/victorialogs --host history \
+history-restic restore "$id:/run/history-backup/stage/victorialogs" \
   --target /var/lib/private/victorialogs
 chown -R root:root /var/lib/private/victoriametrics /var/lib/private/victorialogs
 touch /var/lib/private/.history-ready
@@ -334,7 +345,7 @@ systemctl start victoriametrics victorialogs vmauth-query
 ```
 
 A single day of logs: restore only
-`latest:/run/history-backup/stage/victorialogs/partitions/<YYYYMMDD>` into
+`<id>:/run/history-backup/stage/victorialogs/partitions/<YYYYMMDD>` into
 a stopped VictoriaLogs' `partitions/<YYYYMMDD>`.
 
 Without the password from the password manager, the repository cannot be
