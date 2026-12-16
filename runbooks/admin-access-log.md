@@ -83,9 +83,9 @@ One JSON object per line:
 | `kind` | From | `actor` | `detail` |
 |---|---|---|---|
 | `ssh_login` | sshd `Accepted …`, tailscaled `audit: SSH login: …` | target user | `via` (`sshd`/`tailscale`), `from`, sshd: `method`, `port`, `key_type`, `key_fingerprint`; Tailscale: `tailnet_user`, `node`, `uid` |
-| `ssh_login_failed` | sshd `Invalid user`, `Failed <method>`, `Connection closed by authenticating user … [preauth]` | attempted user | `via`, `reason` (`invalid_user`, `failed_<method>`, `no_accepted_key`), `from`, `port` |
+| `ssh_login_failed` | sshd `Invalid user`, `Failed <method>`, `Connection closed by authenticating user … [preauth]`; tailscaled refusal lines (best effort, no fixed format) | attempted user | `via`, `reason` (`invalid_user`, `failed_<method>`, `no_accepted_key`, `refused`), `from`, `port`; Tailscale: `message` |
 | `sudo` | sudo `COMMAND=` lines, su session opens | invoking user | `tool` (`sudo`/`su`), `target_user`, sudo: `command`, `tty`, `cwd`, `denied` when refused |
-| `root_command` | audit `SYSCALL`+`EXECVE`+`CWD` with key `admin_exec` | login user (`auid`) | `argv` (cut at 16,384 characters, then `argv_truncated`), `exe`, `cwd`, `success`, ids, `session`, `tty` |
+| `root_command` | audit `SYSCALL`+`EXECVE`+`CWD` with key `admin_exec`; tailscaled `starting … command` with `--uid=0` | login user (`auid`); Tailscale: tailnet user | `argv` (cut at 16,384 characters, then `argv_truncated`), `exe`, `cwd`, `success`, ids, `session`, `tty`; Tailscale: `via`, `session`, `command` |
 | `system_switch` | `nixos` lines of switch-to-configuration | `root` | `phase` (`started`/`finished`, `message` for other lines), `toplevel`, `action` (`switch`, `boot`, `test`) |
 
 Port 22 is public on black, so `ssh_login_failed` carries the internet's
@@ -228,8 +228,13 @@ that such a session gets a login uid, or its root commands are not logged:
 tailscale ssh root@black 'cat /proc/self/loginuid'   # must not print 4294967295
 ```
 
-If it prints 4294967295, root over Tailscale SSH has to go (sshd over the
-tailnet stays) before this log can carry the promise.
+If it prints 4294967295, the shipper still records the command tailscaled
+starts for a root session (`root_command` with `via: tailscale`), but not
+what is typed inside an interactive shell. Root over Tailscale SSH then has to
+go (sshd over the tailnet stays) before this log can carry the promise.
+Also try one refused Tailscale SSH login (a user the tailnet policy does not
+allow) and check that it arrives as `ssh_login_failed`; tailscaled's refusal
+lines are matched by wording, not by a documented format.
 
 ## Operations
 

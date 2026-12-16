@@ -62,6 +62,13 @@ SSH_PREAUTH = re.compile(
 TAILSCALE_LOGIN = re.compile(
     r'audit: SSH login: user=(?P<user>\S+) uid=(?P<uid>\d+) from=(?P<ip>\S+) '
     r'ts_user=(?P<ts_user>\S+) node=(?P<node>\S+)')
+# tailscaled's own SSH lines only; a session's command line (`be-child ...
+# --cmd=...`) is user text and never matches.
+TAILSCALE_REFUSED = re.compile(
+    r'(?:ssh-conn-\S+|ssh-session\(\S+\)|tailssh): (?!.*\bbe-child\b)'
+    r'.*(?:does not permit|rejecting|rejected|access denied)', re.I)
+TAILSCALE_COMMAND = re.compile(r'ssh-session\((?P<session>[^)]*)\): starting (?:non-pty |pty )?command: \[(?P<args>.*)\]$', re.S)
+TAILSCALE_AS_USER = re.compile(r'(?:ssh-user|as user) "([^"]*)"')
 SU_OPENED = re.compile(
     r'pam_unix\(su(?:-l)?:session\): session opened for user (?P<target>[^\s(]+)(?:\(uid=\d+\))?'
     r' by (?P<user>[^\s(]*)(?:\(uid=(?P<uid>\d+)\))?')
@@ -107,6 +114,15 @@ def audit_fields(message):
     return out
 
 
+def raw_bytes(value):
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1].encode()
+    try:
+        return bytes.fromhex(value)
+    except ValueError:
+        return value.encode()
+
+
 def unquote(value):
     """A quoted audit value is literal; an unquoted one is hex (or a token like (null))."""
     if len(value) >= 2 and value[0] == value[-1] == '"':
@@ -118,7 +134,7 @@ def unquote(value):
 
 
 def execve_argv(records):
-    """argv from the EXECVE record(s); long arguments come in hex chunks a<n>[<k>]."""
+    """argv from the EXECVE record(s); long arguments come in chunks a<n>[<k>]."""
     fields = {}
     for record in records:
         fields.update(audit_fields(record))
@@ -132,7 +148,8 @@ def execve_argv(records):
         while f'a{i}[{k}]' in fields:
             chunks.append(fields[f'a{i}[{k}]'])
             k += 1
-        argv.append(unquote(''.join(chunks)) if chunks else '')
+        # Each chunk is quoted or hex on its own; join the bytes, then decode.
+        argv.append(b''.join(map(raw_bytes, chunks)).decode('utf-8', 'replace'))
     total, cut = 0, []
     for arg in argv:
         if total + len(arg) > MAX_ARGV_CHARS:
@@ -196,6 +213,20 @@ def syslog_event(entry):
             return 'ssh_login', m['user'], {
                 'via': 'tailscale', 'uid': m['uid'], 'from': m['ip'],
                 'tailnet_user': m['ts_user'], 'node': m['node']}
+        if (m := TAILSCALE_COMMAND.match(message)) and \
+                ' --uid=0 ' in m['args'].partition(' --cmd=')[0] + ' ':
+            # A command over Tailscale SSH as root, as tailscaled starts it;
+            # covers root sessions that carry no login uid for auditd.
+            remote = re.search(r' --remote-user=(\S+)', m['args'])
+            command = m['args'].partition(' --cmd=')[2]
+            return 'root_command', remote[1] if remote else 'unknown', {
+                'via': 'tailscale', 'session': m['session'],
+                'command': command[:MAX_ARGV_CHARS], **({'argv_truncated': True} if len(command) > MAX_ARGV_CHARS else {})}
+        if TAILSCALE_REFUSED.match(message):
+            # Best effort: tailscaled's refusal lines have no fixed format.
+            user = TAILSCALE_AS_USER.search(message)
+            return 'ssh_login_failed', user[1] if user else 'unknown', {
+                'via': 'tailscale', 'reason': 'refused', 'message': message[:500]}
         return None
     if ident == 'sudo':
         return sudo_event(message)
@@ -267,20 +298,27 @@ def line(host, at, kind, actor, detail):
 
 
 def incomplete_from(entries):
-    """Index of the first record of the earliest syscall event that lacks its
-    PROCTITLE record, the last one the kernel writes for it; len() if none."""
-    first, started, done = {}, set(), set()
+    """Index where a capped batch may end: before the earliest syscall event
+    that lacks its PROCTITLE record (the last one the kernel writes for it),
+    moved back further while an earlier event still has records past it."""
+    first, last, started, done = {}, {}, set(), set()
     for i, entry in enumerate(entries):
         if field(entry, '_TRANSPORT') != 'audit':
             continue
         key = (field(entry, '_BOOT_ID'), field(entry, '_AUDIT_ID'))
         first.setdefault(key, i)
+        last[key] = i
         kind = field(entry, '_AUDIT_TYPE_NAME')
         if kind == 'SYSCALL':
             started.add(key)
         elif kind == 'PROCTITLE':
             done.add(key)
-    return min((first[k] for k in started - done), default=len(entries))
+    cut = min((first[k] for k in started - done), default=len(entries))
+    while True:
+        crossing = [first[k] for k in first if first[k] < cut <= last[k]]
+        if not crossing:
+            return cut
+        cut = min(crossing)
 
 
 def read_entries(cursor, since, now):

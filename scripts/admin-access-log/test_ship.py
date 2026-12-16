@@ -59,9 +59,10 @@ class EventsTest(unittest.TestCase):
 
     def test_hex_and_chunked_arguments(self):
         # "a b" is hex because of the space; a long argument comes in chunks.
-        argv = 'argc=3 a0="echo" a1=612062 a2_len=6 a2[0]=616263 a2[1]=646566'
+        argv = ('argc=4 a0="echo" a1=612062 a2_len=6 a2[0]=616263 a2[1]=646566 '
+                'a3_len=8 a3[0]="abc" a3[1]=20C3 a3[2]=A4')
         e = self.one(exec_records('78', argv=argv))
-        self.assertEqual(e['detail']['argv'], ['echo', 'a b', 'abcdef'])
+        self.assertEqual(e['detail']['argv'], ['echo', 'a b', 'abcdef', 'abc \u00e4'])
 
     def test_long_argv_is_cut(self):
         big = 'x' * (ship.MAX_ARGV_CHARS + 10)
@@ -105,6 +106,27 @@ class EventsTest(unittest.TestCase):
         self.assertEqual((e['kind'], e['actor']), ('ssh_login', 'root'))
         self.assertEqual(e['detail']['via'], 'tailscale')
         self.assertEqual(e['detail']['tailnet_user'], 'someone@github')
+
+    def test_tailscale_refusals_and_noise(self):
+        out = ship.events([
+            syslog('tailscaled', 'ssh-conn-20261216T1-ab: tailnet policy does not permit you to SSH as user "root"'),
+            syslog('tailscaled', 'tailssh: rejecting non-Tailscale remote address 203.0.113.4:5555'),
+            syslog('tailscaled', 'ssh-session(sess-1): access granted to someone@github as ssh-user "root"'),
+            syslog('tailscaled', 'magicsock: home is now derp-4 (fra)'),
+            syslog('tailscaled', 'ssh-session(sess-2): starting non-pty command: [/bin/tailscaled be-child ssh '
+                                 '--cmd=echo access denied]'),
+        ], 'black')
+        self.assertEqual([(e['kind'], e['actor'], e['detail']['reason']) for e in out],
+                         [('ssh_login_failed', 'root', 'refused'), ('ssh_login_failed', 'unknown', 'refused')])
+
+    def test_tailscale_root_command(self):
+        line = ('ssh-session(sess-3): starting non-pty command: [/x/tailscaled be-child ssh --login-shell=/bin/sh '
+                '--uid={uid} --gid=0 --local-user=root --remote-user=someone@github --remote-ip=100.1.2.3 '
+                '--has-tty=false --cmd=systemctl restart traefik; ls]')
+        e = self.one([syslog('tailscaled', line.format(uid=0))])
+        self.assertEqual((e['kind'], e['actor']), ('root_command', 'someone@github'))
+        self.assertEqual(e['detail']['command'], 'systemctl restart traefik; ls')
+        self.assertEqual(ship.events([syslog('tailscaled', line.format(uid=1000))], 'black'), [])
 
     def test_sudo_and_su(self):
         out = ship.events([
@@ -216,6 +238,15 @@ class MainTest(unittest.TestCase):
         shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
         self.assertEqual(sorted(e['kind'] for e in shipped), ['root_command'] * 2 + ['ssh_login_failed'] * 4)
         self.assertTrue(all(e['detail']['argv'] == ['ls', '-la'] for e in shipped if e['kind'] == 'root_command'))
+
+    def test_cut_moves_back_past_events_that_cross_it(self):
+        a, b = exec_records('1'), exec_records('2')
+        # A starts, B starts, A finishes, B is still open at the cap.
+        entries = [a[0], b[0], a[1], a[2], a[3], b[1]]
+        self.assertEqual(ship.incomplete_from(entries), 0)
+        entries = [syslog('sshd', 'x')] + entries
+        self.assertEqual(ship.incomplete_from(entries), 1)
+        self.assertEqual(ship.incomplete_from(a + b), 8)
 
     def test_first_run_start_survives_failed_uploads(self):
         journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5')])
