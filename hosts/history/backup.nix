@@ -179,7 +179,9 @@
         fi
         gen=$(date -u +%Y%m%dT%H%M%SZ)
         taken=$(date +%s)
-        snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" | jq -r '.[0]')
+        snapshot=$(curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/create?partition_prefix=$day" |
+          jq -er 'if (type == "array" and length == 1 and (.[0] | type == "string" and length > 0)) then .[0] else error("unexpected snapshot response") end')
+        [[ "$snapshot" == /* && -d "$snapshot" ]] || { echo "$day: snapshot $snapshot is not a directory" >&2; exit 1; }
         # Noted before the upload, cleared after the cleanup, so a run cut
         # short anywhere in between is cleaned up by the next one.
         echo "$day" >> "$pending"

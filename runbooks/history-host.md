@@ -105,13 +105,16 @@ Nicolai's steps, in order. Nothing here has been applied.
      mkfs.ext4 -L history-data "${d}1"'
    ```
 
-   Before every install, also on a replacement Cube, check that the
-   history is not on the OS disk; nixos-anywhere formats `osDisk`:
+   Before every install, also on a replacement Cube, prove where the
+   history is: the `history-data` partition must be found, on a disk other
+   than `osDisk`, which nixos-anywhere formats. Anything else stops:
 
    ```sh
-   ssh root@<public_ip> 'os=/dev/vda; h=$(blkid -L history-data || true)
-     [ -z "$h" ] || [ "/dev/$(lsblk -no pkname "$h")" != "$os" ] || { echo "history on the OS disk: stop"; exit 1; }
-     echo ok'
+   ssh root@<public_ip> 'set -eu; os=/dev/vda
+     h=$(blkid -L history-data) || { echo "history-data not found: stop"; exit 1; }
+     parent=/dev/$(lsblk -no pkname "$h")
+     [ "$parent" != "$os" ] || { echo "history on the OS disk: stop"; exit 1; }
+     echo "history on $parent, OS disk $os: ok"'
    ```
 
 6. **NixOS and the tailnet.** From Atlas, at the agent-infra revision to
