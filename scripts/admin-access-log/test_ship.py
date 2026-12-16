@@ -1,0 +1,216 @@
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('ship', Path(__file__).with_name('ship.py'))
+ship = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ship)
+
+BOOT = 'b0'
+T = '1797418481500247'  # 2026-12-16T10:54:41.500Z
+
+
+def syslog(ident, message, uid='0', **extra):
+    return {'_TRANSPORT': 'syslog', 'SYSLOG_IDENTIFIER': ident, 'MESSAGE': message, '_UID': uid,
+            '__REALTIME_TIMESTAMP': T, '__CURSOR': 'c-' + message[:8], **extra}
+
+
+def audit(audit_id, type_name, message):
+    return {'_TRANSPORT': 'audit', '_BOOT_ID': BOOT, '_AUDIT_ID': audit_id,
+            '_AUDIT_TYPE_NAME': type_name, 'MESSAGE': f'{type_name} {message}',
+            '_SOURCE_REALTIME_TIMESTAMP': T, '__REALTIME_TIMESTAMP': T, '__CURSOR': f'a-{audit_id}-{type_name}'}
+
+
+def exec_records(audit_id, key='"admin_exec"', argv='argc=2 a0="ls" a1="-la"'):
+    return [
+        audit(audit_id, 'SYSCALL', 'arch=c000003e syscall=59 success=yes exit=0 a0=55 items=2 ppid=10 pid=11 '
+              f'auid=0 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 tty=pts0 ses=4 comm="ls" '
+              f'exe="/nix/store/x-coreutils/bin/ls" subj=unconfined key={key}'),
+        audit(audit_id, 'EXECVE', argv),
+        audit(audit_id, 'CWD', 'cwd="/root"'),
+        audit(audit_id, 'PROCTITLE', 'proctitle=6C73002D6C61'),
+    ]
+
+
+class EventsTest(unittest.TestCase):
+    def one(self, entries):
+        out = ship.events(entries, 'black')
+        self.assertEqual(len(out), 1, out)
+        self.assertEqual(out[0]['v'], 1)
+        self.assertEqual(out[0]['source'], 'host')
+        self.assertEqual(out[0]['host'], 'black')
+        self.assertEqual(out[0]['at'], '2026-12-16T10:54:41.500Z')
+        return out[0]
+
+    def test_root_command_from_audit_records(self):
+        e = self.one(exec_records('77'))
+        self.assertEqual(e['kind'], 'root_command')
+        self.assertEqual(e['actor'], 'root')
+        self.assertEqual(e['detail']['argv'], ['ls', '-la'])
+        self.assertEqual(e['detail']['cwd'], '/root')
+        self.assertEqual(e['detail']['exe'], '/nix/store/x-coreutils/bin/ls')
+        self.assertTrue(e['detail']['success'])
+        self.assertEqual(e['detail']['session'], '4')
+
+    def test_hex_and_chunked_arguments(self):
+        # "a b" is hex because of the space; a long argument comes in chunks.
+        argv = 'argc=3 a0="echo" a1=612062 a2_len=6 a2[0]=616263 a2[1]=646566'
+        e = self.one(exec_records('78', argv=argv))
+        self.assertEqual(e['detail']['argv'], ['echo', 'a b', 'abcdef'])
+
+    def test_long_argv_is_cut(self):
+        big = 'x' * (ship.MAX_ARGV_CHARS + 10)
+        e = self.one(exec_records('79', argv=f'argc=2 a0="sh" a1="{big}"'))
+        self.assertEqual(sum(map(len, e['detail']['argv'])), ship.MAX_ARGV_CHARS)
+        self.assertTrue(e['detail']['argv_truncated'])
+
+    def test_other_audit_events_are_ignored(self):
+        records = exec_records('80', key='(null)')
+        records.append(audit('81', 'USER_LOGIN', "pid=1 uid=0 auid=0 ses=4 msg='op=login acct=\"root\"'"))
+        self.assertEqual(ship.events(records, 'black'), [])
+
+    def test_ssh_accepted_with_fingerprint(self):
+        e = self.one([syslog('sshd-session', 'Accepted publickey for root from 203.0.113.9 port 52144 ssh2: '
+                             'ED25519 SHA256:AbCdEf0123')])
+        self.assertEqual((e['kind'], e['actor']), ('ssh_login', 'root'))
+        self.assertEqual(e['detail'], {'via': 'sshd', 'method': 'publickey', 'from': '203.0.113.9', 'port': 52144,
+                                       'key_type': 'ED25519', 'key_fingerprint': 'SHA256:AbCdEf0123'})
+
+    def test_ssh_failures(self):
+        out = ship.events([
+            syslog('sshd', 'Invalid user admin from 198.51.100.7 port 4022'),
+            syslog('sshd', 'Connection closed by authenticating user root 198.51.100.7 port 4023 [preauth]'),
+            syslog('sshd', 'Failed password for invalid user oracle from 198.51.100.7 port 4024 ssh2'),
+            syslog('sshd', 'Connection closed by invalid user admin 198.51.100.7 port 4022 [preauth]'),
+            syslog('sshd', 'Received disconnect from 198.51.100.7 port 4022:11: Bye Bye [preauth]'),
+        ], 'black')
+        self.assertEqual([(e['kind'], e['actor'], e['detail']['reason']) for e in out], [
+            ('ssh_login_failed', 'admin', 'invalid_user'),
+            ('ssh_login_failed', 'root', 'no_accepted_key'),
+            ('ssh_login_failed', 'oracle', 'invalid_user'),
+        ])
+
+    def test_lines_not_from_root_are_ignored(self):
+        self.assertEqual(ship.events([syslog('sshd', 'Accepted publickey for root from 1.2.3.4 port 1 ssh2',
+                                             uid='1000')], 'black'), [])
+
+    def test_tailscale_ssh_login(self):
+        e = self.one([syslog('tailscaled', 'audit: SSH login: user=root uid=0 from=100.100.26.94 '
+                                           'ts_user=someone@github node=laptop.example.ts.net.')])
+        self.assertEqual((e['kind'], e['actor']), ('ssh_login', 'root'))
+        self.assertEqual(e['detail']['via'], 'tailscale')
+        self.assertEqual(e['detail']['tailnet_user'], 'someone@github')
+
+    def test_sudo_and_su(self):
+        out = ship.events([
+            syslog('sudo', 'nicolai : TTY=pts/0 ; PWD=/home/nicolai ; USER=root ; COMMAND=/run/wrappers/bin/ls -la /root'),
+            syslog('sudo', 'mallory : user NOT in sudoers ; TTY=pts/1 ; PWD=/tmp ; USER=root ; COMMAND=/bin/sh'),
+            syslog('sudo', 'pam_unix(sudo:session): session opened for user root(uid=0) by nicolai(uid=1000)'),
+            syslog('su', 'pam_unix(su:session): session opened for user root(uid=0) by nicolai(uid=1000)'),
+        ], 'black')
+        self.assertEqual(out[0]['detail'], {'tool': 'sudo', 'command': '/run/wrappers/bin/ls -la /root',
+                                            'tty': 'pts/0', 'cwd': '/home/nicolai', 'target_user': 'root'})
+        self.assertEqual(out[1]['detail']['denied'], 'user NOT in sudoers')
+        self.assertEqual((out[2]['kind'], out[2]['actor'], out[2]['detail']),
+                         ('sudo', 'nicolai', {'tool': 'su', 'target_user': 'root'}))
+        self.assertEqual(len(out), 3)
+
+    def test_system_switch(self):
+        top = '/nix/store/rs1v-nixos-system-black-26.05.20260707.0ad6f47'
+        out = ship.events([
+            syslog('nixos', f'switching to system configuration {top}', _CMDLINE=f'{top}/bin/switch-to-configuration switch'),
+            syslog('nixos', f'finished switching to system configuration {top}'),
+        ], 'black')
+        self.assertEqual([(e['kind'], e['detail']['phase']) for e in out],
+                         [('system_switch', 'started'), ('system_switch', 'finished')])
+        self.assertEqual(out[0]['detail']['action'], 'switch')
+        self.assertEqual(out[1]['detail']['toplevel'], top)
+
+    def test_byte_array_message(self):
+        entry = syslog('sshd', '')
+        entry['MESSAGE'] = list(b'Invalid user \xff from 1.2.3.4 port 5')
+        self.assertEqual(self.one([entry])['actor'], '�')
+
+
+class FakeJournal:
+    """journalctl double: serves the given entries after the cursor."""
+
+    def __init__(self, entries):
+        self.entries = entries
+        self.calls = []
+
+    def __call__(self, args, stdout=None, text=None):
+        self.calls.append(args)
+        after = next((a.split('=', 1)[1] for a in args if a.startswith('--after-cursor=')), None)
+        start = 0 if after is None else [e['__CURSOR'] for e in self.entries].index(after) + 1
+        lines = [json.dumps(e) + '\n' for e in self.entries[start:]]
+
+        class Proc:
+            stdout = io.StringIO(''.join(lines))
+
+            def kill(self):
+                pass
+
+            def wait(self):
+                return 0
+        return Proc()
+
+
+class MainTest(unittest.TestCase):
+    def run_main(self, d, journal, statuses):
+        creds = Path(d) / 'creds'
+        creds.write_text('AWS_ACCESS_KEY_ID=AKID\nAWS_SECRET_ACCESS_KEY=s3cr/et+\n')
+        puts = []
+
+        def fake_run(args, input=None, capture_output=None, text=None):
+            puts.append((args, input, Path(args[args.index('--upload-file') + 1]).read_bytes()))
+            return subprocess.CompletedProcess(args, 0, stdout=statuses.pop(0), stderr='')
+        with patch.object(ship.subprocess, 'Popen', journal), patch.object(ship.subprocess, 'run', fake_run):
+            ship.main(['--state', d, '--credentials', str(creds), '--host', 'black',
+                       '--endpoint', 'https://s3.example.test/', '--region', 'eu-test', '--bucket', 'log'])
+        return puts
+
+    def test_cursor_advances_only_after_200(self):
+        journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5'), syslog('sudo', 'noise')])
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                self.run_main(d, journal, ['503'])
+            self.assertFalse((Path(d) / 'cursor').exists())
+            puts = self.run_main(d, journal, ['200'])
+            self.assertEqual((Path(d) / 'cursor').read_text(), 'c-noise')
+        args, config, body = puts[0]
+        url = args[-1]
+        self.assertRegex(url, r'^https://s3\.example\.test/log/host/black/\d{4}-\d{2}-\d{2}/'
+                              r'\d{8}T\d{6}Z-[0-9a-f]{16}\.ndjson$')
+        self.assertTrue(url.endswith(ship.hashlib.sha256(body).hexdigest()[:16] + '.ndjson'))
+        self.assertIn('aws:amz:eu-test:s3', args)
+        # The secret goes to curl on stdin only.
+        self.assertEqual(config, 'user = "AKID:s3cr/et+"\n')
+        self.assertFalse(any('s3cr' in a for a in args))
+        self.assertEqual([json.loads(x)['kind'] for x in body.splitlines()], ['ssh_login_failed'])
+
+    def test_nothing_to_ship_advances_without_upload(self):
+        journal = FakeJournal([syslog('sudo', 'pam_unix(sudo:session): session closed for user root')])
+        with tempfile.TemporaryDirectory() as d:
+            puts = self.run_main(d, journal, [])
+            self.assertEqual(puts, [])
+            self.assertEqual((Path(d) / 'cursor').read_text(), 'c-pam_unix')
+            self.assertTrue(any(a.startswith('--since=@') for a in journal.calls[0]))
+
+    def test_cap_keeps_an_audit_event_together(self):
+        records = [syslog('sshd', f'Invalid user u{i} from 1.2.3.4 port {i}') for i in range(3)]
+        records[0]['__CURSOR'], records[1]['__CURSOR'], records[2]['__CURSOR'] = 'c0', 'c1', 'c2'
+        journal = FakeJournal(records + exec_records('90'))
+        with tempfile.TemporaryDirectory() as d, patch.object(ship, 'MAX_ENTRIES', 5):
+            puts = self.run_main(d, journal, ['200', '200'])
+        kinds = [[json.loads(x)['kind'] for x in body.splitlines()] for _, _, body in puts]
+        self.assertEqual(kinds, [['ssh_login_failed'] * 3, ['root_command']])
+
+
+if __name__ == '__main__':
+    unittest.main()

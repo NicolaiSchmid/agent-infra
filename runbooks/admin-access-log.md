@@ -1,0 +1,261 @@
+# Admin access log (IONOS Object Lock bucket)
+
+**Status:** prepared 2026-12-16, **not deployed**. Nothing switches until
+Nicolai Schmid says so: no `nixos-rebuild switch` of black for this change
+before the bucket and the host key exist and he has given the go.
+
+The June DSFA promises (R2) that every admin access and every change on the
+June servers is logged in a store outside the servers that only accepts new
+entries and that even the administrator cannot delete. Decided by Nicolai
+Schmid on 2026-12-16: one IONOS Cloud Object Storage bucket (S3 API; IONOS
+has signed a § 203 StGB agreement), created with Object Lock in COMPLIANCE
+mode and a default retention of 90 days. The servers hold only write-only
+keys.
+
+| Prefix | Writer | Content |
+|---|---|---|
+| `host/<hostname>/<YYYY-MM-DD>/<YYYYMMDDTHHMMSSZ>-<sha256[:16]>.ndjson` | the host (this repo, `modules/admin-access-log.nix`) | SSH logins, sudo/su, root commands, system switches |
+| `june/<deployment>/<tenantId>/<YYYY-MM-DD>/...json` | June's Convex (NicolaiSchmid/june) | operator reads of tenant data |
+
+IONOS is not yet in Anlage 3 (subprocessor list); that is tracked in the June
+DSFA pull request (NicolaiSchmid/june #1822).
+
+## What the host ships
+
+`modules/admin-access-log.nix`, enabled on black in
+`hosts/black/configuration.nix`; another June host (the dedicated Hetzner
+host) imports the module and sets the same options.
+
+- **auditd** with one rule per syscall table (`b64`, plus `b32` on x86_64):
+  `execve`/`execveat` with `euid=0` and a set login uid (`auid`), key
+  `admin_exec`. pam_loginuid sets the login uid at SSH login, and every
+  process of that session inherits it, `sudo` included. Processes that
+  systemd, Docker or a timer start have no login uid and stay out, so the
+  containers do not flood the log and the shipper does not log itself.
+  `nixos-rebuild switch` runs the activation as a transient systemd unit, so
+  one switch is the admin's command plus a `system_switch` pair, not
+  thousands of activation commands.
+  No file watches: `/etc` on NixOS is store symlinks that only activation
+  replaces, and activation is already the `system_switch` event.
+- **Shipper**: `admin-access-log-ship.timer` runs
+  `scripts/admin-access-log/ship.py` every minute as a dynamic user in the
+  `systemd-journal` group (no root, no capabilities). It reads the journal
+  after its cursor (`/var/lib/admin-access-log/cursor`), builds one JSON line
+  per event, PUTs the batch as one NDJSON object with
+  `curl --aws-sigv4 "aws:amz:<region>:s3"` and advances the cursor only after
+  the store answered 200. A failed upload exits non-zero and the next run
+  retries the same entries. The key holds the hash of the body, and Object
+  Lock keeps every version, so nothing is ever overwritten.
+
+### Why the journal is the only source
+
+The kernel sends audit records to auditd (which writes
+`/var/log/audit/audit.log`) and, as a multicast copy, to journald's audit
+socket (enabled on NixOS by default). The shipper reads the journal copy.
+One journal cursor then covers every source: sshd, Tailscale SSH, sudo, su,
+switch-to-configuration and the audit records, in one order. The journal is
+kept 365 days (`modules/log-retention.nix`), so the shipper or IONOS can be
+down for months without losing an entry. auditd's own log rotates after
+5 × 8 MiB, which a busy root shell can fill in a day, and `ausearch
+--checkpoint` would add a second cursor that has to advance in step with the
+first. auditd stays on as the local copy and keeps the records out of the
+kernel log. After the switch, compare both copies once: the count of
+`ausearch -k admin_exec -i --start today | grep -c '^type=EXECVE'` must
+match `journalctl _TRANSPORT=audit _AUDIT_TYPE_NAME=EXECVE --since today | wc -l`
+(journald's rate limit is meant for units, not for kernel audit records).
+
+Only entries from these journal sources are read: `_TRANSPORT=audit` and the
+syslog identifiers `sshd`, `sshd-session`, `sshd-auth`, `sudo`, `su`, `nixos`
+and `tailscaled`. A syslog line counts only if the journal records it from uid
+0; anyone can log under those names. Entries younger than 5 seconds wait for
+the next run so that all records of one audit event land in one batch.
+
+### Event format
+
+One JSON object per line:
+
+```json
+{"v":1,"source":"host","host":"black","at":"2026-12-16T10:54:41.500Z","kind":"root_command","actor":"root","detail":{"argv":["systemctl","restart","traefik"],"exe":"/nix/store/…/bin/systemctl","cwd":"/root","success":true,"auid":"0","uid":"0","euid":"0","session":"4","tty":"pts0","pid":"812","ppid":"790"}}
+```
+
+| `kind` | From | `actor` | `detail` |
+|---|---|---|---|
+| `ssh_login` | sshd `Accepted …`, tailscaled `audit: SSH login: …` | target user | `via` (`sshd`/`tailscale`), `from`, sshd: `method`, `port`, `key_type`, `key_fingerprint`; Tailscale: `tailnet_user`, `node`, `uid` |
+| `ssh_login_failed` | sshd `Invalid user`, `Failed <method>`, `Connection closed by authenticating user … [preauth]` | attempted user | `via`, `reason` (`invalid_user`, `failed_<method>`, `no_accepted_key`), `from`, `port` |
+| `sudo` | sudo `COMMAND=` lines, su session opens | invoking user | `tool` (`sudo`/`su`), `target_user`, sudo: `command`, `tty`, `cwd`, `denied` when refused |
+| `root_command` | audit `SYSCALL`+`EXECVE`+`CWD` with key `admin_exec` | login user (`auid`) | `argv` (cut at 16,384 characters, then `argv_truncated`), `exe`, `cwd`, `success`, ids, `session`, `tty` |
+| `system_switch` | `nixos` lines of switch-to-configuration | `root` | `phase` (`started`/`finished`, `message` for other lines), `toplevel`, `action` (`switch`, `boot`, `test`) |
+
+Port 22 is public on black, so `ssh_login_failed` carries the internet's
+login attempts. That is intended: failures are part of the promise.
+
+**Command lines are the content of this log.** Whatever an operator types
+after a root prompt or `sudo` leaves the server in the bucket for 90 days and
+cannot be removed. Never put client data, secrets or tokens on a command line
+on a June server: read secrets from files or stdin (`cat > file`, paste,
+Ctrl-D), pass client identifiers only where the task needs them, and never
+paste document content into `echo`/`printf` arguments.
+
+## 1. Create the bucket (once, IONOS owner account)
+
+On the Mac, with the IONOS owner key in a temporary AWS profile. Confirm the
+region first: Object Lock has to be available for the bucket type there; the
+values below (`eu-central-3`, Berlin) are the proposal in
+`hosts/black/configuration.nix` and change in the same pull request if
+another region is chosen.
+
+```sh
+export AWS_PROFILE=ionos-owner
+E=https://s3.eu-central-3.ionoscloud.com R=eu-central-3 B=modus-admin-access-log
+
+aws s3api create-bucket --endpoint-url $E --region $R --bucket $B \
+  --create-bucket-configuration LocationConstraint=$R \
+  --object-lock-enabled-for-bucket
+
+aws s3api put-object-lock-configuration --endpoint-url $E --region $R --bucket $B \
+  --object-lock-configuration '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":90}}}'
+
+aws s3api get-object-lock-configuration --endpoint-url $E --region $R --bucket $B
+aws s3api get-bucket-versioning --endpoint-url $E --region $R --bucket $B   # Enabled
+```
+
+Object Lock can only be switched on when the bucket is created. COMPLIANCE
+means no one, the IONOS account owner included, can delete an object version
+or shorten its retention before the 90 days are over.
+
+## 2. Keys and bucket policy
+
+Three IONOS users without any other Object Storage grants, one S3 key each:
+
+| User | Key lives | May |
+|---|---|---|
+| `aal-host-writer` | `/root/admin-access-log/host-writer.env` on each June host | `s3:PutObject` on `host/*` |
+| `aal-june-writer` | June's Convex deployment env (June repo) | `s3:PutObject` on `june/*` |
+| `aal-reader` | the password manager only, never on a server | read and list, for extracts |
+
+Take each principal's exact form from IONOS's bucket policy documentation for
+the bucket type (user-owned: `arn:aws:iam:::user/<canonical user id>`,
+contract-owned: `arn:aws:iam:::user/<contract number>:<user uuid>`).
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "HostWritesHost", "Effect": "Allow", "Principal": {"AWS": ["<host-writer>"]},
+     "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::modus-admin-access-log/host/*"]},
+    {"Sid": "JuneWritesJune", "Effect": "Allow", "Principal": {"AWS": ["<june-writer>"]},
+     "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::modus-admin-access-log/june/*"]},
+    {"Sid": "ReaderReads", "Effect": "Allow", "Principal": {"AWS": ["<reader>"]},
+     "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectRetention", "s3:ListBucket", "s3:ListBucketVersions"],
+     "Resource": ["arn:aws:s3:::modus-admin-access-log", "arn:aws:s3:::modus-admin-access-log/*"]},
+    {"Sid": "WritersOnlyPut", "Effect": "Deny", "Principal": {"AWS": ["<host-writer>", "<june-writer>"]},
+     "NotAction": ["s3:PutObject"],
+     "Resource": ["arn:aws:s3:::modus-admin-access-log", "arn:aws:s3:::modus-admin-access-log/*"]}
+  ]
+}
+```
+
+```sh
+aws s3api put-bucket-policy --endpoint-url $E --region $R --bucket $B --policy file://policy.json
+```
+
+If IONOS rejects `NotAction`, drop that statement: the writers then hold only
+what the two Allow statements grant, which the checks in step 4 prove.
+
+## 3. Put the host key on black
+
+The key goes from the password manager straight into the file; it never
+appears in a command line (which would ship it to the bucket), the Nix store
+or Git.
+
+```sh
+ssh root@black
+install -d -m 0700 -o root -g root /root/admin-access-log
+(umask 077; cat > /root/admin-access-log/host-writer.env)
+# paste, then Ctrl-D:
+# AWS_ACCESS_KEY_ID=…
+# AWS_SECRET_ACCESS_KEY=…
+chmod 0400 /root/admin-access-log/host-writer.env
+```
+
+systemd hands the file to the shipper as a credential
+(`LoadCredential=writer.env:…`); the shipper gives it to curl on stdin.
+Without the file the unit fails every minute and ships nothing; the journal
+keeps the entries until it can.
+
+## 4. Switch and verify (only after Nicolai's go)
+
+```sh
+# On black, after the switch:
+auditctl -s | grep enabled            # enabled 1
+auditctl -l                           # the admin_exec rules
+systemctl list-timers admin-access-log-ship.timer
+journalctl -u admin-access-log-ship -n 5   # "shipped N events"
+
+# Make events: a login and a root command, then wait a minute.
+ssh root@black 'true'
+
+# From the Mac, with the read key (password manager):
+AWS_PROFILE=aal-reader aws s3 ls --endpoint-url $E --region $R s3://$B/host/black/$(date -u +%F)/
+AWS_PROFILE=aal-reader aws s3 cp --endpoint-url $E --region $R s3://$B/host/black/<day>/<object> - | jq -c .
+AWS_PROFILE=aal-reader aws s3api get-object-retention --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object>
+# Mode COMPLIANCE, RetainUntilDate about 90 days ahead.
+```
+
+Prove the promise, each command must answer AccessDenied:
+
+```sh
+# Host key (temporary profile on the Mac, removed afterwards):
+AWS_PROFILE=aal-host aws s3 ls --endpoint-url $E --region $R s3://$B/
+AWS_PROFILE=aal-host aws s3api get-object --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object> /dev/null
+AWS_PROFILE=aal-host aws s3api delete-object --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object>
+echo x | AWS_PROFILE=aal-host aws s3 cp --endpoint-url $E --region $R - s3://$B/june/probe.json
+# Owner key: a locked version cannot be deleted.
+AWS_PROFILE=ionos-owner aws s3api list-object-versions --endpoint-url $E --region $R --bucket $B --prefix host/black/<day>/
+AWS_PROFILE=ionos-owner aws s3api delete-object --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object> --version-id <id>
+```
+
+(A plain `delete-object` without `--version-id` by the owner only adds a
+delete marker in a versioned bucket; the locked version stays and remains
+listable with `list-object-versions`.)
+
+Tailscale SSH (`--ssh` on black) starts shells through tailscaled. Check
+that such a session gets a login uid, or its root commands are not logged:
+
+```sh
+tailscale ssh root@black 'cat /proc/self/loginuid'   # must not print 4294967295
+```
+
+If it prints 4294967295, root over Tailscale SSH has to go (sshd over the
+tailnet stays) before this log can carry the promise.
+
+## Operations
+
+- Backlog after an outage: each run ships up to 50 objects of at most 5,000
+  journal entries and continues next minute; the cursor never skips.
+- First run on a new host ships the last 24 hours (`firstRunSince`).
+- Reset is never needed; deleting `/var/lib/private/admin-access-log/cursor`
+  re-ships the last 24 hours as new objects (duplicates, never loss).
+- Extracts for a client or an auditor: read key, `aws s3 sync` of the prefix
+  and day range, `jq` filter. The read key never goes onto a server.
+
+## Known limits
+
+- Commands run inside containers through `docker exec` show only the
+  `docker exec …` command itself; the container processes have no login uid.
+- A root admin can stop the timer or delete the audit rules. The command
+  that does so is recorded like any other, but it reaches the bucket only if
+  the shipper runs once more; a gap in the per-minute objects is then the
+  trace. A failing shipper does not alert anyone yet (follow-up below).
+- auditd's rules are not locked (`-e 2`): a lock would make every
+  `nixos-rebuild switch` that touches the rules fail until a reboot.
+
+## Open
+
+- Region and endpoint of the bucket (Object Lock availability per IONOS
+  bucket type), bucket name.
+- Alert when the shipper fails or the cursor falls behind: needs a check in
+  June's `hostedRuns/alerts:report` before `scripts/june-alert.py` can send
+  it.
+- Tailscale SSH login uid (step 4).
+- The dedicated Hetzner June host imports the module when it is built.

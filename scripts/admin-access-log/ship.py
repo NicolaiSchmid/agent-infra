@@ -1,0 +1,393 @@
+"""Ship admin access and changes on this host to the append-only log bucket.
+
+Usage: ship.py --state DIR --credentials FILE --host NAME --endpoint URL
+               --region REGION --bucket NAME [--first-run-since SECONDS]
+
+Reads new journal entries since the cursor in DIR/cursor, turns the ones that
+record an admin access or change into one JSON line each, PUTs them as one
+NDJSON object to s3://<bucket>/host/<host>/<YYYY-MM-DD>/<stamp>-<sha16>.ndjson
+and advances the cursor only after the store answered 200. Nothing is ever
+overwritten: the key carries the body's hash, and the bucket's Object Lock
+keeps every version. Why the journal is the only source, which entries count
+and how the bucket is set up: runbooks/admin-access-log.md.
+
+The credentials file holds AWS_ACCESS_KEY_ID=... and AWS_SECRET_ACCESS_KEY=...
+lines (a write-only key). It is passed to curl on stdin, never on a command
+line, in the environment or in a log. This script logs counts only, never an
+event, so the shipped content does not reach the journal a second time.
+"""
+import argparse
+import base64
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+# Journal entries that can hold an event; everything else is never read.
+# Audit records come from the kernel; the syslog sources must come from uid 0.
+JOURNAL_MATCHES = [
+    '_TRANSPORT=audit', '+',
+    'SYSLOG_IDENTIFIER=sshd', 'SYSLOG_IDENTIFIER=sshd-session', 'SYSLOG_IDENTIFIER=sshd-auth',
+    'SYSLOG_IDENTIFIER=sudo', 'SYSLOG_IDENTIFIER=su',
+    'SYSLOG_IDENTIFIER=nixos', 'SYSLOG_IDENTIFIER=tailscaled',
+]
+# The audit rule key of hosts/../modules/admin-access-log.nix.
+AUDIT_KEY = 'admin_exec'
+# Entries newer than this stay for the next run, so that every record of one
+# audit event (SYSCALL, EXECVE, CWD, ...) lands in the same batch.
+SETTLE_SECONDS = 5
+MAX_ENTRIES = 5000
+MAX_BATCHES = 50
+# One command's argv is cut at this many characters in total.
+MAX_ARGV_CHARS = 16384
+UNSET_ID = '4294967295'
+HOST = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
+
+KV = re.compile(r'([A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?)=("[^"]*"|\S*)')
+SSH_ACCEPTED = re.compile(
+    r'Accepted (?P<method>\S+) for (?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+) [^\s:]+'
+    r'(?:: (?P<key_type>\S+) (?P<fingerprint>\S+))?')
+SSH_FAILED = re.compile(
+    r'Failed (?P<method>\S+) for (?P<invalid>invalid user )?(?P<user>\S*) from (?P<ip>\S+) port (?P<port>\d+)')
+SSH_INVALID = re.compile(r'Invalid user (?P<user>\S*) from (?P<ip>\S+) port (?P<port>\d+)')
+SSH_PREAUTH = re.compile(
+    r'Connection (?:closed|reset) by authenticating user (?P<user>\S+) (?P<ip>\S+) port (?P<port>\d+) \[preauth\]')
+TAILSCALE_LOGIN = re.compile(
+    r'audit: SSH login: user=(?P<user>\S+) uid=(?P<uid>\d+) from=(?P<ip>\S+) '
+    r'ts_user=(?P<ts_user>\S+) node=(?P<node>\S+)')
+SU_OPENED = re.compile(
+    r'pam_unix\(su(?:-l)?:session\): session opened for user (?P<target>[^\s(]+)(?:\(uid=\d+\))?'
+    r' by (?P<user>[^\s(]*)(?:\(uid=(?P<uid>\d+)\))?')
+SWITCH = re.compile(r'(?P<finished>finished )?switching to system configuration (?P<toplevel>/nix/store/\S+)')
+
+
+def field(entry, name):
+    """A journal field as text; journalctl gives bytes as int lists, repeats as lists."""
+    value = entry.get(name)
+    if isinstance(value, list):
+        if value and all(isinstance(v, int) for v in value):
+            return bytes(value).decode('utf-8', 'replace')
+        value = value[0] if value else None
+        if isinstance(value, list):
+            return bytes(value).decode('utf-8', 'replace')
+    return value
+
+
+def iso(entry):
+    usec = int(field(entry, '_SOURCE_REALTIME_TIMESTAMP') or field(entry, '__REALTIME_TIMESTAMP'))
+    stamp = dt.datetime.fromtimestamp(usec // 1_000_000, dt.timezone.utc)
+    return stamp.strftime('%Y-%m-%dT%H:%M:%S') + f'.{usec % 1_000_000 // 1000:03d}Z'
+
+
+def user_name(uid):
+    if uid in (None, '', UNSET_ID):
+        return uid
+    try:
+        return pwd.getpwuid(int(uid)).pw_name
+    except (KeyError, ValueError):
+        return uid
+
+
+def audit_fields(message):
+    """key=value pairs of one audit record; quoted values lose their quotes."""
+    out = {}
+    for key, value in KV.findall(message or ''):
+        out.setdefault(key, value)
+    return out
+
+
+def unquote(value):
+    """A quoted audit value is literal; an unquoted one is hex (or a token like (null))."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+    try:
+        return bytes.fromhex(value).decode('utf-8', 'replace')
+    except ValueError:
+        return value
+
+
+def execve_argv(records):
+    """argv from the EXECVE record(s); long arguments come in hex chunks a<n>[<k>]."""
+    fields = {}
+    for record in records:
+        fields.update(audit_fields(record))
+    argc = int(fields.get('argc', '0') or 0)
+    argv = []
+    for i in range(argc):
+        if f'a{i}' in fields:
+            argv.append(unquote(fields[f'a{i}']))
+            continue
+        chunks, k = [], 0
+        while f'a{i}[{k}]' in fields:
+            chunks.append(fields[f'a{i}[{k}]'])
+            k += 1
+        argv.append(unquote(''.join(chunks)) if chunks else '')
+    total, cut = 0, []
+    for arg in argv:
+        if total + len(arg) > MAX_ARGV_CHARS:
+            cut.append(arg[:MAX_ARGV_CHARS - total])
+            return cut, True
+        cut.append(arg)
+        total += len(arg)
+    return cut, False
+
+
+def root_command(entries):
+    """One event from the records of one audit event, or None if not ours."""
+    by_type = {}
+    for entry in entries:
+        by_type.setdefault(field(entry, '_AUDIT_TYPE_NAME') or '', []).append(field(entry, 'MESSAGE') or '')
+    syscall = audit_fields((by_type.get('SYSCALL') or [''])[0])
+    if unquote(syscall.get('key', '')) != AUDIT_KEY or 'EXECVE' not in by_type:
+        return None
+    argv, truncated = execve_argv(by_type['EXECVE'])
+    cwd = audit_fields((by_type.get('CWD') or [''])[0]).get('cwd')
+    auid = syscall.get('auid')
+    detail = {
+        'argv': argv,
+        'exe': unquote(syscall['exe']) if 'exe' in syscall else None,
+        'cwd': unquote(cwd) if cwd is not None else None,
+        'success': syscall.get('success') == 'yes',
+        'auid': auid, 'uid': syscall.get('uid'), 'euid': syscall.get('euid'),
+        'session': syscall.get('ses'), 'tty': syscall.get('tty'),
+        'pid': syscall.get('pid'), 'ppid': syscall.get('ppid'),
+    }
+    if truncated:
+        detail['argv_truncated'] = True
+    return iso(entries[0]), 'root_command', user_name(auid), detail
+
+
+def syslog_event(entry):
+    """(kind, actor, detail) for one syslog line from a trusted source, else None."""
+    if field(entry, '_UID') != '0':
+        return None  # anyone can log under these names; only root's lines count
+    ident = field(entry, 'SYSLOG_IDENTIFIER')
+    message = field(entry, 'MESSAGE') or ''
+    if ident in ('sshd', 'sshd-session', 'sshd-auth'):
+        if m := SSH_ACCEPTED.match(message):
+            detail = {'via': 'sshd', 'method': m['method'], 'from': m['ip'], 'port': int(m['port'])}
+            if m['fingerprint']:
+                detail.update(key_type=m['key_type'], key_fingerprint=m['fingerprint'])
+            return 'ssh_login', m['user'], detail
+        if m := SSH_FAILED.match(message):
+            return 'ssh_login_failed', m['user'], {
+                'via': 'sshd', 'reason': 'invalid_user' if m['invalid'] else 'failed_' + m['method'],
+                'from': m['ip'], 'port': int(m['port'])}
+        if m := SSH_INVALID.match(message):
+            return 'ssh_login_failed', m['user'], {
+                'via': 'sshd', 'reason': 'invalid_user', 'from': m['ip'], 'port': int(m['port'])}
+        if m := SSH_PREAUTH.match(message):
+            return 'ssh_login_failed', m['user'], {
+                'via': 'sshd', 'reason': 'no_accepted_key', 'from': m['ip'], 'port': int(m['port'])}
+        return None
+    if ident == 'tailscaled':
+        if m := TAILSCALE_LOGIN.match(message):
+            return 'ssh_login', m['user'], {
+                'via': 'tailscale', 'uid': m['uid'], 'from': m['ip'],
+                'tailnet_user': m['ts_user'], 'node': m['node']}
+        return None
+    if ident == 'sudo':
+        return sudo_event(message)
+    if ident == 'su':
+        if m := SU_OPENED.match(message):
+            return 'sudo', m['user'] or m['uid'], {'tool': 'su', 'target_user': m['target']}
+        return None
+    if ident == 'nixos':
+        if m := SWITCH.match(message):
+            cmdline = (field(entry, '_CMDLINE') or '').split()
+            return 'system_switch', 'root', {
+                'phase': 'finished' if m['finished'] else 'started',
+                'toplevel': m['toplevel'],
+                'action': cmdline[1] if len(cmdline) > 1 else None}
+        return 'system_switch', 'root', {'phase': 'message', 'message': message}
+    return None
+
+
+def sudo_event(message):
+    """`user : [problem ; ]TTY=.. ; PWD=.. ; USER=.. ; COMMAND=..` as a sudo event."""
+    user, sep, rest = message.partition(' : ')
+    if not sep or 'COMMAND=' not in rest:
+        return None  # pam_unix session lines and the like; the COMMAND line covers them
+    head, _, command = rest.partition('COMMAND=')
+    detail = {'tool': 'sudo', 'command': command}
+    for part in head.split(' ; '):
+        part = part.strip()
+        if not part:
+            continue
+        key, eq, value = part.partition('=')
+        if eq and key in ('TTY', 'PWD', 'USER', 'GROUP'):
+            detail[{'TTY': 'tty', 'PWD': 'cwd', 'USER': 'target_user', 'GROUP': 'target_group'}[key]] = value
+        elif not eq:
+            detail['denied'] = part
+    return 'sudo', user.strip(), detail
+
+
+def events(entries, host):
+    """Events from journal entries, in journal order."""
+    out, groups, order = [], {}, []
+    for entry in entries:
+        if field(entry, '_TRANSPORT') == 'audit':
+            key = (field(entry, '_BOOT_ID'), field(entry, '_AUDIT_ID'))
+            if key[1] is None:
+                continue
+            if key not in groups:
+                groups[key] = []
+                order.append(('audit', key))
+            groups[key].append(entry)
+        else:
+            order.append(('syslog', entry))
+    for kind, item in order:
+        if kind == 'audit':
+            found = root_command(groups[item])
+            if found:
+                at, name, actor, detail = found
+                out.append(line(host, at, name, actor, detail))
+        else:
+            found = syslog_event(item)
+            if found:
+                name, actor, detail = found
+                out.append(line(host, iso(item), name, actor, detail))
+    return out
+
+
+def line(host, at, kind, actor, detail):
+    return {'v': 1, 'source': 'host', 'host': host, 'at': at, 'kind': kind,
+            'actor': actor if actor is not None else 'unknown', 'detail': detail}
+
+
+def read_entries(cursor, first_run_since, now):
+    """Up to MAX_ENTRIES journal entries after the cursor, settled for SETTLE_SECONDS.
+
+    Returns (entries, more): more is True when the cap cut the read short. Then
+    the trailing audit event is left for the next batch, so its records stay
+    together.
+    """
+    args = ['journalctl', '--output=json', '--no-pager', '--quiet',
+            f'--until=@{int(now) - SETTLE_SECONDS}']
+    args.append(f'--after-cursor={cursor}' if cursor else f'--since=@{int(now) - first_run_since}')
+    proc = subprocess.Popen(args + JOURNAL_MATCHES, stdout=subprocess.PIPE, text=True)
+    entries, more = [], False
+    try:
+        for raw in proc.stdout:
+            if len(entries) == MAX_ENTRIES:
+                more = True
+                break
+            entries.append(json.loads(raw))
+    finally:
+        if more:
+            proc.kill()
+        proc.stdout.close()
+        status = proc.wait()
+    if not more and status != 0:
+        raise SystemExit(f'journalctl exited {status}')
+    if more:
+        last = entries[-1]
+        if field(last, '_TRANSPORT') == 'audit':
+            key = (field(last, '_BOOT_ID'), field(last, '_AUDIT_ID'))
+            cut = len(entries)
+            while cut > 0 and field(entries[cut - 1], '_TRANSPORT') == 'audit' and \
+                    (field(entries[cut - 1], '_BOOT_ID'), field(entries[cut - 1], '_AUDIT_ID')) == key:
+                cut -= 1
+            if cut > 0:
+                entries = entries[:cut]
+    return entries, more
+
+
+def read_credentials(path):
+    values = {}
+    for raw in Path(path).read_text().splitlines():
+        key, eq, value = raw.strip().partition('=')
+        if eq:
+            values[key] = value.strip().strip('"')
+    try:
+        key_id, secret = values['AWS_ACCESS_KEY_ID'], values['AWS_SECRET_ACCESS_KEY']
+    except KeyError:
+        raise SystemExit('Credentials file lacks AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY') from None
+    if not key_id or not secret or any(c in key_id + secret for c in '"\\:\n'):
+        raise SystemExit('Credentials file holds an empty or malformed key')
+    return key_id, secret
+
+
+def object_key(host, body, now):
+    stamp = dt.datetime.fromtimestamp(int(now), dt.timezone.utc)
+    digest = hashlib.sha256(body).hexdigest()[:16]
+    return f'host/{host}/{stamp:%Y-%m-%d}/{stamp:%Y%m%dT%H%M%SZ}-{digest}.ndjson'
+
+
+def put(args, credentials, key, body):
+    """PUT one object with curl's SigV4; returns the HTTP status code."""
+    key_id, secret = credentials
+    with tempfile.NamedTemporaryFile(prefix='batch-', suffix='.ndjson') as tmp:
+        tmp.write(body)
+        tmp.flush()
+        result = subprocess.run(
+            ['curl', '--silent', '--show-error', '--config', '-',
+             '--aws-sigv4', f'aws:amz:{args.region}:s3',
+             '--upload-file', tmp.name,
+             '--header', 'Content-Type: application/x-ndjson',
+             # Object Lock buckets require an integrity header on PutObject.
+             '--header', 'Content-MD5: ' + base64.b64encode(hashlib.md5(body).digest()).decode(),
+             '--header', 'x-amz-content-sha256: ' + hashlib.sha256(body).hexdigest(),
+             '--connect-timeout', '10', '--max-time', '120',
+             '--output', '/dev/null', '--write-out', '%{http_code}',
+             f'{args.endpoint.rstrip("/")}/{args.bucket}/{key}'],
+            input=f'user = "{key_id}:{secret}"\n', capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f'curl exited {result.returncode}', file=sys.stderr)
+    return result.stdout.strip()
+
+
+def save_cursor(state, cursor):
+    tmp = state / 'cursor.tmp'
+    with open(tmp, 'w') as f:
+        f.write(cursor)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, state / 'cursor')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--state', type=Path, required=True)
+    parser.add_argument('--credentials', required=True)
+    parser.add_argument('--host', required=True)
+    parser.add_argument('--endpoint', required=True)
+    parser.add_argument('--region', required=True)
+    parser.add_argument('--bucket', required=True)
+    parser.add_argument('--first-run-since', type=int, default=86400)
+    args = parser.parse_args(argv)
+    if not HOST.fullmatch(args.host):
+        raise SystemExit('Host name must be lower-case letters, digits and dashes')
+    credentials = read_credentials(args.credentials)
+    cursor_file = args.state / 'cursor'
+    shipped = 0
+    for _ in range(MAX_BATCHES):
+        cursor = cursor_file.read_text().strip() if cursor_file.exists() else None
+        now = time.time()
+        entries, more = read_entries(cursor, args.first_run_since, now)
+        if not entries:
+            break
+        batch = events(entries, args.host)
+        if batch:
+            body = b''.join(json.dumps(e, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
+                            for e in batch)
+            key = object_key(args.host, body, now)
+            status = put(args, credentials, key, body)
+            if status != '200':
+                raise SystemExit(f'Upload of {len(batch)} events answered {status or "no response"}; cursor kept')
+            shipped += len(batch)
+        save_cursor(args.state, field(entries[-1], '__CURSOR'))
+        if not more:
+            break
+    print(f'shipped {shipped} events')
+
+
+if __name__ == '__main__':
+    main()
