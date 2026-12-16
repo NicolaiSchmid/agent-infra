@@ -260,8 +260,11 @@ lines are matched by wording, not by a documented format.
   failed uploads before the first success do not move it.
 - Reset is never needed; deleting both `cursor` and `since` there re-ships
   the last 24 hours as new objects (duplicates, never loss).
-- Extracts for a client or an auditor: read key, `aws s3 sync` of the prefix
-  and day range, `jq` filter. The read key never goes onto a server.
+- Extracts for a client or an auditor: read key, `aws s3 sync` of the
+  prefix, `jq` filter on each event's `at`. The day in the object key is the
+  upload day, not the event day: take the day after the range too, and after
+  an outage every day up to its recovery. The read key never goes onto a
+  server.
 
 ## Known limits
 
@@ -271,8 +274,9 @@ lines are matched by wording, not by a documented format.
   that does so is recorded like any other, but it reaches the bucket only if
   the shipper runs once more. The trace is then a gap in the objects: an
   idle host still uploads an empty heartbeat object at least every
-  15 minutes, so more than 15 minutes without any object under
-  `host/<hostname>/` means the shipper did not run or could not upload. A
+  15 minutes, so more than 20 minutes without any object under
+  `host/<hostname>/` (15 plus the minute timer and its jitter, with margin)
+  means the shipper did not run or could not upload. A
   failing shipper does not alert anyone yet (follow-up below).
 - auditd's rules are not locked (`-e 2`): a lock would make every
   `nixos-rebuild switch` that touches the rules fail until a reboot.

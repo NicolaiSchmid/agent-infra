@@ -70,6 +70,8 @@ class EventsTest(unittest.TestCase):
         e = self.one(exec_records('82', argv=argv))
         self.assertEqual(e['detail']['argv'], ['echo', 'abc', 'x'])
         self.assertTrue(e['detail']['argv_incomplete'])
+        e = self.one(exec_records('84', argv='a1[1]=646566'))
+        self.assertEqual((e['detail']['argv'], e['detail']['argv_incomplete']), ([], True))
         e = self.one(exec_records('83', argv='argc=2 a0="echo" a1_len=6 a1[0]=616263'))
         self.assertNotIn('argv_incomplete', e['detail'])
 

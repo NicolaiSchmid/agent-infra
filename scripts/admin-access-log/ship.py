@@ -153,8 +153,11 @@ def execve_argv(records):
     fields = {}
     for record in records:
         fields.update(audit_fields(record))
-    argc = int(fields.get('argc', '0') or 0)
-    argv, incomplete = [], False
+    argc = fields.get('argc', '')
+    # Without argc the first EXECVE record is lost: nothing says how many
+    # arguments there were.
+    argv, incomplete = [], not argc.isdigit()
+    argc = int(argc) if argc.isdigit() else 0
     for i in range(argc):
         if f'a{i}' in fields:
             argv.append(unquote(fields[f'a{i}']))
