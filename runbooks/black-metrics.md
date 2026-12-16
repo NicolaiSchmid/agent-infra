@@ -134,9 +134,24 @@ series each (93,000 exported) peaked at 650 MiB resident while being
 scraped, 64 ms per backend scrape, nothing refused. So the collector gets
 896m (`GOMEMLIMIT` 720 MiB, memory limiter 720 MiB with a 144 MiB spike
 allowance: above 576 MiB it refuses a scrape rather than grow), the
-network sidecar 64m, nginx 32m, `metrics.slice` 1024M hard with no swap and
-75% of one CPU. At the expected size the collector should sit near 250 to
+network sidecar 64m, nginx 32m, `metrics.slice` 1280M hard with no swap and
+75% of one CPU, shared with the history shippers (vmagent 160M, Vector
+192M, the two function log pollers 128M each). At the expected size the collector should sit near 250 to
 300 MiB. All three are the first to go in a host-wide OOM.
+
+## History
+
+Everything this endpoint serves is also shipped every 15 seconds to the
+history host (an IONOS SE VPS) and kept indefinitely, together with black's logs
+(`hosts/black/history-shipping.nix`, `runbooks/observability.md`). The
+shippers' delivery counters are part of this endpoint, so the pager can
+alert when the history stops receiving (`runbooks/observability.md`,
+"Delivery").
+The history host's own disk, memory and OOM counters come here too
+(`deployment="history"`, `job="history"`), read over the tailnet by the
+hostnet collector from the host's node exporter
+(`metrics/otelcol-hostnet.yaml`; `compose-services nixos/hosts/history/README.md`, "Disk"):
+technical state only, a fixed list of names.
 
 ## Setup
 
@@ -210,7 +225,10 @@ directory). So a rotation has no gap:
    ```
 
    `black-metrics-key` prints the first line's key, so it prints the new
-   one again.
+   one again. vmagent, which ships this endpoint to the history host, uses
+   the first line too and restarts by itself whenever the file changes
+   (`vmagent-history-key.path`), so it moves to the new key in this step
+   without a gap.
 
 Deleting the file and restarting `black-metrics` generates a fresh key,
 with a gap until the checker has it.

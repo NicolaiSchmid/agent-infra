@@ -13,15 +13,16 @@
   logDir = "/Users/${user}/Library/Logs/lawn-media-worker";
   manifest = builtins.fromJSON (builtins.readFile ./lawn-media-worker/source.json);
   hashesMatch = lib.all (name: builtins.hashFile "sha256" (./lawn-media-worker + "/${name}") == manifest.files.${name}) (builtins.attrNames manifest.files);
-  scripts = assert lib.assertMsg hashesMatch "Lawn media worker vendor hashes differ from source.json"; pkgs.runCommand "lawn-media-worker-scripts" {} ''
-    mkdir -p $out/scripts $out/convex
-    cp ${./lawn-media-worker/media-worker.mjs} $out/scripts/media-worker.mjs
-    cp ${./lawn-media-worker/proxy-encode.mjs} $out/scripts/proxy-encode.mjs
-    cp ${./lawn-media-worker/credential-lock.mjs} $out/scripts/credential-lock.mjs
-    cp ${./lawn-media-worker/worker-transport.mjs} $out/scripts/worker-transport.mjs
-    cp ${./lawn-media-worker/grid-render.mjs} $out/scripts/grid-render.mjs
-    cp ${./lawn-media-worker/mediaThumbnails.ts} $out/convex/mediaThumbnails.ts
-  '';
+  scripts = assert lib.assertMsg hashesMatch "Lawn media worker vendor hashes differ from source.json";
+    pkgs.runCommand "lawn-media-worker-scripts" {} ''
+      mkdir -p $out/scripts $out/convex
+      cp ${./lawn-media-worker/media-worker.mjs} $out/scripts/media-worker.mjs
+      cp ${./lawn-media-worker/proxy-encode.mjs} $out/scripts/proxy-encode.mjs
+      cp ${./lawn-media-worker/credential-lock.mjs} $out/scripts/credential-lock.mjs
+      cp ${./lawn-media-worker/worker-transport.mjs} $out/scripts/worker-transport.mjs
+      cp ${./lawn-media-worker/grid-render.mjs} $out/scripts/grid-render.mjs
+      cp ${./lawn-media-worker/mediaThumbnails.ts} $out/convex/mediaThumbnails.ts
+    '';
   worker = pkgs.writeShellScriptBin "lawn-media-worker" ''
     export FFMPEG=${pkgs.ffmpeg}/bin/ffmpeg
     export FFPROBE=${pkgs.ffmpeg}/bin/ffprobe

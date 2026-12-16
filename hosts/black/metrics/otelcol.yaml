@@ -61,6 +61,26 @@ receivers:
           static_configs:
             - targets: ["127.0.0.1:8888"]
               labels: {deployment: black}
+  # Delivery to the history host (history-shipping.nix): vmagent for metrics,
+  # Vector for logs. Only their delivery counters come here, for the pager;
+  # vmagent ships all of their own metrics to the history host itself.
+  prometheus/shippers:
+    config:
+      scrape_configs:
+        - job_name: shippers
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["host.docker.internal:13305"]
+              labels: {deployment: black, shipper: vmagent}
+            - targets: ["host.docker.internal:13304"]
+              labels: {deployment: black, shipper: vector}
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              regex: "vmagent_remotewrite_(requests|errors|retries_count|packets_dropped|samples_dropped|rows_pushed_after_relabel|bytes_sent)_total|vmagent_remotewrite_pending_data_bytes|vm_persistentqueue_(blocks|bytes)_dropped_total|vm_promscrape_scrapes_(total|failed_total)|vector_component_(sent|received|discarded)_events_total|vector_component_errors_total|vector_http_client_(errors|responses)_total|vector_buffer_(events|byte_size|discarded_events_total)"
+            # The queue's directory on black; it says nothing the url does not.
+            - action: labeldrop
+              regex: path
   # black's network counters, from the sidecar in the host's network
   # namespace (otelcol-hostnet.yaml): inside this container /proc/net is the
   # container's own namespace.
@@ -69,6 +89,10 @@ receivers:
       scrape_configs:
         - job_name: hostnet
           scrape_interval: 15s
+          # The history host's series keep their own job and deployment
+          # (otelcol-hostnet.yaml, prometheus/history); black's network
+          # counters carry none and get job hostnet.
+          honor_labels: true
           static_configs:
             - targets: ["host.docker.internal:13302"]
   host_metrics:
@@ -164,7 +188,7 @@ processors:
     metric_statements:
       - context: datapoint
         statements:
-          - set(attributes["deployment"], "black")
+          - set(attributes["deployment"], "black") where attributes["deployment"] == nil
   batch: {}
 
 exporters:
@@ -199,7 +223,7 @@ service:
       processors: [memory_limiter, transform/convex, cardinality_guardian, batch]
       exporters: [prometheus]
     metrics/self:
-      receivers: [prometheus/self]
+      receivers: [prometheus/self, prometheus/shippers]
       processors: [memory_limiter, batch]
       exporters: [prometheus]
     metrics/host:
