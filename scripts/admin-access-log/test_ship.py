@@ -102,6 +102,7 @@ class EventsTest(unittest.TestCase):
             syslog('sshd', 'Received disconnect from 198.51.100.7 port 4022:11: Bye Bye [preauth]'),
             syslog('sshd', 'Invalid user test user from 198.51.100.7 port 4025'),
             syslog('sshd', 'Failed publickey for root from 198.51.100.7 port 4026 ssh2: ED25519 SHA256:Zz09'),
+            syslog('sshd', 'Disconnected from authenticating user root 198.51.100.7 port 4027 [preauth]'),
         ], 'black')
         self.assertEqual([(e['kind'], e['actor'], e['detail']['reason']) for e in out], [
             ('ssh_login_failed', 'admin', 'invalid_user'),
@@ -109,8 +110,9 @@ class EventsTest(unittest.TestCase):
             ('ssh_login_failed', 'oracle', 'invalid_user'),
             ('ssh_login_failed', 'test user', 'invalid_user'),
             ('ssh_login_failed', 'root', 'failed_publickey'),
+            ('ssh_login_failed', 'root', 'no_accepted_key'),
         ])
-        self.assertEqual(out[-1]['detail']['key_fingerprint'], 'SHA256:Zz09')
+        self.assertEqual(out[-2]['detail']['key_fingerprint'], 'SHA256:Zz09')
 
     def test_lines_not_from_root_are_ignored(self):
         self.assertEqual(ship.events([syslog('sshd', 'Accepted publickey for root from 1.2.3.4 port 1 ssh2',
@@ -165,9 +167,11 @@ class EventsTest(unittest.TestCase):
         out = ship.events([
             syslog('nixos', f'switching to system configuration {top}', _CMDLINE=f'{top}/bin/switch-to-configuration switch'),
             syslog('nixos', f'finished switching to system configuration {top}'),
+            syslog('nixos', f'switching to system configuration {top} failed (status 4)'),
         ], 'black')
         self.assertEqual([(e['kind'], e['detail']['phase']) for e in out],
-                         [('system_switch', 'started'), ('system_switch', 'finished')])
+                         [('system_switch', 'started'), ('system_switch', 'finished'), ('system_switch', 'failed')])
+        self.assertEqual(out[2]['detail']['status'], 4)
         self.assertEqual(out[0]['detail']['action'], 'switch')
         self.assertEqual(out[1]['detail']['toplevel'], top)
 

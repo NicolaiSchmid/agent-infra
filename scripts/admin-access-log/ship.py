@@ -74,7 +74,8 @@ SSH_FAILED = re.compile(
     r'(?: [^\s:]+(?:: (?P<key_type>\S+) (?P<fingerprint>\S+))?)?$')
 SSH_INVALID = re.compile(r'Invalid user (?P<user>.*?) from (?P<ip>\S+) port (?P<port>\d+)$')
 SSH_PREAUTH = re.compile(
-    r'Connection (?:closed|reset) by authenticating user (?P<user>\S+) (?P<ip>\S+) port (?P<port>\d+) \[preauth\]')
+    r'(?:Connection (?:closed|reset) by|Disconnected from) authenticating user (?P<user>\S+) (?P<ip>\S+) '
+    r'port (?P<port>\d+) \[preauth\]')
 TAILSCALE_LOGIN = re.compile(
     r'audit: SSH login: user=(?P<user>\S+) uid=(?P<uid>\d+) from=(?P<ip>\S+) '
     r'ts_user=(?P<ts_user>\S+) node=(?P<node>\S+)')
@@ -88,7 +89,8 @@ TAILSCALE_AS_USER = re.compile(r'(?:ssh-user|as user) "([^"]*)"')
 SU_OPENED = re.compile(
     r'pam_unix\(su(?:-l)?:session\): session opened for user (?P<target>[^\s(]+)(?:\(uid=\d+\))?'
     r' by (?P<user>[^\s(]*)(?:\(uid=(?P<uid>\d+)\))?')
-SWITCH = re.compile(r'(?P<finished>finished )?switching to system configuration (?P<toplevel>/nix/store/\S+)')
+SWITCH = re.compile(r'(?P<finished>finished )?switching to system configuration (?P<toplevel>/nix/store/\S+)'
+                    r'(?: failed \(status (?P<status>\d+)\))?')
 
 
 def field(entry, name):
@@ -277,10 +279,13 @@ def syslog_event(entry):
     if ident == 'nixos':
         if m := SWITCH.match(message):
             cmdline = (field(entry, '_CMDLINE') or '').split()
-            return 'system_switch', 'root', {
-                'phase': 'finished' if m['finished'] else 'started',
+            detail = {
+                'phase': 'failed' if m['status'] else 'finished' if m['finished'] else 'started',
                 'toplevel': m['toplevel'],
                 'action': cmdline[1] if len(cmdline) > 1 else None}
+            if m['status']:
+                detail['status'] = int(m['status'])
+            return 'system_switch', 'root', detail
         return 'system_switch', 'root', {'phase': 'message', 'message': message}
     return None
 
@@ -411,7 +416,7 @@ def read_journal(cursor, since, now, limit):
     """Up to `limit` matching journal entries; (entries, more)."""
     # --all: without it journalctl prints null for fields over 4096 bytes,
     # which would drop a long command's EXECVE record.
-    args = ['journalctl', '--output=json', '--all', '--no-pager', '--quiet',
+    args = ['journalctl', '--system', '--output=json', '--all', '--no-pager', '--quiet',
             f'--until=@{int(now) - SETTLE_SECONDS}']
     args.append(f'--after-cursor={cursor}' if cursor else f'--since=@{since}')
     proc = subprocess.Popen(args + JOURNAL_MATCHES, stdout=subprocess.PIPE, text=True)
@@ -438,7 +443,7 @@ def read_journal(cursor, since, now, limit):
 
 def oldest_entry():
     """Realtime (microseconds) of the oldest entry journald still holds, or None."""
-    proc = subprocess.Popen(['journalctl', '--output=json', '--no-pager', '--quiet'],
+    proc = subprocess.Popen(['journalctl', '--system', '--output=json', '--no-pager', '--quiet'],
                             stdout=subprocess.PIPE, text=True)
     oldest = ''
     try:
