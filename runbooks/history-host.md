@@ -236,6 +236,7 @@ ssh root@history
 set -euo pipefail   # a failed restore must not start an empty store
 systemctl stop victoriametrics
 set -a; . /var/lib/private/.history-backup/s3.env; set +a
+export AWS_REGION=eu-central-3
 vmrestore -src=s3://modus-history-backups/victoriametrics/latest \
   -customS3Endpoint=https://s3.eu-central-3.ionoscloud.com \
   -storageDataPath=/var/lib/private/victoriametrics
@@ -258,6 +259,10 @@ if systemctl is-active --quiet victorialogs; then echo "victorialogs still runni
 for day in $days; do   # or only the days to repair
   gen=$(rclone cat ":s3:modus-history-backups/victorialogs/complete/$day")
   [[ "$gen" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "$day: bad generation '$gen': stop"; exit 1; }
+  # A missing prefix would list as empty and sync would delete the local
+  # partition: the generation must hold its metadata.
+  files=$(rclone lsf -R ":s3:modus-history-backups/victorialogs/partitions/$day/$gen/")
+  grep -q 'parts.json$' <<<"$files" || { echo "$day: generation $gen is missing or empty: stop"; exit 1; }
   rclone sync ":s3:modus-history-backups/victorialogs/partitions/$day/$gen" "/var/lib/private/victorialogs/partitions/$day"
 done
 chown -R root:root /var/lib/private/victorialogs
