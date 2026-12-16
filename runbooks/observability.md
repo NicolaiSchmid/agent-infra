@@ -75,7 +75,7 @@ so `container_id` names those lines too.
   reads `vmrange` buckets directly.
 - `history_backup_last_success_timestamp_seconds{store}`: when the nightly
   backup of each store last finished; `history_backup_repository_bytes`:
-  the backup repository's size, against the bucket quota
+  the backup bucket's size, against its quota
   (`runbooks/history-host.md`, "Backups").
 - `deployment="history"`, `job="history"`: the history host's own disk,
   memory and OOM counters from its node exporter

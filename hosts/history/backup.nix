@@ -22,8 +22,8 @@
 # Kept: 14 daily and 8 weekly snapshots, pruned each night; a metadata check
 # on Sundays. Each run records its finish in VictoriaMetrics as
 # history_backup_last_success_timestamp_seconds{store=...} and the
-# repository's size as history_backup_repository_bytes, which the Garage
-# quota bounds. Restore: runbooks/history-host.md, "Restore".
+# bucket's size as history_backup_repository_bytes, which the Garage quota
+# bounds. Restore: runbooks/history-host.md, "Restore".
 {pkgs, ...}: let
   ports = import ./ports.nix;
   vmUrl = "http://127.0.0.1:${toString ports.victoriametrics}";
@@ -54,7 +54,7 @@
 
   backup = pkgs.writeShellApplication {
     name = "history-backup";
-    runtimeInputs = [historyRestic pkgs.curl pkgs.jq pkgs.coreutils pkgs.util-linux];
+    runtimeInputs = [historyRestic pkgs.rclone pkgs.curl pkgs.jq pkgs.coreutils pkgs.util-linux];
     text = ''
       vm_snapshot=
       vl_snapshots=()
@@ -108,7 +108,19 @@
       history-restic forget --host history --tag nightly --keep-daily 14 --keep-weekly 8 --prune
       if [ "$(date -u +%u)" = 7 ]; then history-restic check; fi
 
-      size=$(history-restic stats --json --mode raw-data | jq -er '.total_size')
+      # What the bucket holds, as the quota counts it: packs, indexes and
+      # unused space in packs alike (restic's own stats count only what
+      # snapshots reference).
+      size=$(
+        set -a
+        # shellcheck source=/dev/null
+        . ${ports.backupEnv}
+        set +a
+        RCLONE_CONFIG=/dev/null RCLONE_S3_PROVIDER=Other RCLONE_S3_ENV_AUTH=true \
+          RCLONE_S3_ENDPOINT=http://${ports.backup.blackHost}:${toString ports.backup.garageProxyPort} \
+          RCLONE_S3_REGION=${ports.backup.region} RCLONE_S3_FORCE_PATH_STYLE=true \
+          rclone size --json :s3:${ports.backup.bucket} | jq -er '.bytes'
+      )
       ${stamp "history_backup_repository_bytes" "$size"}
       now=$(date +%s)
       ${stamp ''history_backup_last_success_timestamp_seconds{store=\"victoriametrics\"}'' "$now"}

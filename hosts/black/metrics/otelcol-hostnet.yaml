@@ -28,7 +28,9 @@ receivers:
     config:
       scrape_configs:
         - job_name: history
-          scrape_interval: 60s
+          # Twice per metric_expiration below, so one slow scrape never
+          # drops the series.
+          scrape_interval: 30s
           scrape_timeout: 10s
           static_configs:
             # hosts/history/ports.nix (host, nodeExporter).
