@@ -169,9 +169,11 @@ def ship(vector: str, deployment: str, entries: list, state: str, cursor: float)
                 post(vector, data)
                 break
             except urllib.error.HTTPError as error:
-                if 400 <= error.code < 500 and error.code not in (408, 429):
-                    # Vector will never take this batch; skip it, say so, and
-                    # keep the logs after it flowing.
+                if error.code in (400, 413):
+                    # Vector will never take this batch (a bad or too large
+                    # payload); skip it, say so, and keep the logs after it
+                    # flowing. Any other refusal (a wrong path, auth, a
+                    # timeout) is about the endpoint, not the entries: retry.
                     print(f"{deployment}: Vector rejected {count} entries ({error.code}); they are not shipped", file=sys.stderr, flush=True)
                     break
                 print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)

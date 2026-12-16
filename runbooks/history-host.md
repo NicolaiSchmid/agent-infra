@@ -205,16 +205,19 @@ Nicolai's steps, in order. Nothing here has been applied.
    ```
 
 8. **Backup key and password.** The Garage key from black straight into
-   the host, never onto the screen; then the restic password: generate it
-   in the password manager first (it is the only copy besides the host),
-   then paste it without echo:
+   the host, never onto the screen; then the restic password, pasted
+   without echo. On a first install, generate it in the password manager
+   first (it is the only copy besides the host). On a reinstall or a move,
+   paste the existing one from the password manager: a new password cannot
+   open the existing repository.
 
    ```sh
    ssh root@black 'cat /var/lib/client-data/secrets/history-backup-garage.env' \
      | ssh root@history 'umask 077; mkdir -p /var/lib/history-backup && cat > /var/lib/history-backup/garage.env'
    read -rs pw && printf '%s' "$pw" \
      | ssh root@history 'umask 077; cat > /var/lib/history-backup/restic-password' && unset pw
-   ssh root@history 'history-restic init'
+   ssh root@history 'history-restic init'        # first install only
+   ssh root@history 'history-restic snapshots --latest 1'   # must list a snapshot after a reinstall
    ```
 
    Then remove the Cloud Panel's SSH rule (step 2).
@@ -256,8 +259,9 @@ start from an empty disk and end with "Restore". Not rehearsed.
 3. A move: order the new VPS ("Install", steps 1 and 2). A reinstall:
    reinstall the Ubuntu image in the Cloud Panel, which deletes everything
    on the disk.
-4. "Install", steps 4 to 6 and 8 (`history-restic init` is skipped: the
-   repository exists; black is already switched), then "Restore", then
+4. "Install", steps 4 to 6 and 8, with the existing restic password and
+   without `history-restic init` (the repository exists; black is already
+   switched), then "Restore", then
    step 10. For a move, cancel the old VPS once the new one has passed a
    night's backup.
 
