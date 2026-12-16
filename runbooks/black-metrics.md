@@ -142,8 +142,10 @@ network sidecar 64m, nginx 32m, `metrics.slice` 1280M hard with no swap and
 ## History
 
 Everything this endpoint serves is also shipped every 15 seconds to the
-history host (an IONOS SE VPS) and kept indefinitely, together with black's logs
-(`hosts/black/history-shipping.nix`, `runbooks/observability.md`). The
+history host (an IONOS SE VPS), together with black's logs
+(`hosts/black/history-shipping.nix`, `runbooks/observability.md`). Metrics
+are kept without expiry, logs one year (compose-services
+`nixos/hosts/history/stores.nix`). The
 shippers' delivery counters are part of this endpoint, so the pager can
 alert when the history stops receiving (`runbooks/observability.md`,
 "Delivery").
