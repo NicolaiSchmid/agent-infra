@@ -31,10 +31,12 @@ in {
     wantedBy = ["multi-user.target"];
     after = ["victoriametrics.service" "victorialogs.service"];
     serviceConfig = {
-      ExecStart = "${pkgs.victoriametrics}/bin/vmauth -auth.config=${config} -httpListenAddr=:${toString ports.query} -loggerLevel=WARN";
+      # At most 8 requests in flight; more wait briefly, then get 429. The stores
+      # queue and limit their own share (stores.nix).
+      ExecStart = "${pkgs.victoriametrics}/bin/vmauth -auth.config=${config} -httpListenAddr=:${toString ports.query} -maxConcurrentRequests=8 -loggerLevel=WARN";
       DynamicUser = true;
       Restart = "always";
-      MemoryMax = "128M";
+      MemoryMax = "64M";
       NoNewPrivileges = true;
       ProtectSystem = "strict";
     };

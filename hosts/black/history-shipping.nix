@@ -1,5 +1,5 @@
 # Ships everything black's metrics endpoint exposes, and black's logs, to the
-# history host on IONOS Cloud (hosts/history; runbooks/observability.md). Both run
+# history host, an IONOS SE VPS (hosts/history; runbooks/observability.md). Both run
 # in metrics.slice (metrics.nix) with hard limits of their own, and buffer on
 # disk, bounded, while the history host is unreachable: black's disk is the
 # one thing they must not fill.
@@ -25,7 +25,16 @@
 #
 # Delivery counters for the pager (vmagent's and Vector's) reach
 # metrics.modusservice.com through the collector (metrics/otelcol.yaml,
-# prometheus/shippers); names in runbooks/observability.md.
+# prometheus/shippers); names in runbooks/observability.md. The history
+# host's own disk and memory come the same way, through the hostnet
+# collector (metrics/otelcol-hostnet.yaml).
+#
+# Backups of the history host: a bucket on this host's Garage with a size
+# quota and a key for that bucket only (history-backup-garage), reached from
+# the history host over the tailnet through a TCP proxy to Garage's
+# loopback port (history-backup-garage-proxy). The history host encrypts
+# with restic before anything leaves it; black never has the password
+# (hosts/history/backup.nix).
 {stateDir}: {
   config,
   lib,
@@ -33,6 +42,7 @@
   ...
 }: let
   history = import ./../history/ports.nix;
+  backupKeyFile = "${stateDir}/secrets/history-backup-garage.env";
   inherit (import ./convex/deployments.nix) deployments;
   ports = {
     # The collector's keyed endpoint (metrics.nix), loopback.
@@ -453,6 +463,57 @@ in {
         };
       };
 
+      # Idempotent; a switch that changes it (the quota) runs it again.
+      history-backup-garage = {
+        description = "Garage bucket, quota and key for the history host's backups";
+        wantedBy = ["multi-user.target"];
+        after = ["garage.service"];
+        requires = ["garage.service"];
+        path = [config.virtualisation.docker.package pkgs.gawk pkgs.coreutils];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          UMask = "0077";
+        };
+        script = ''
+          g() { docker exec garage /garage "$@"; }
+          bucket=${history.backup.bucket}
+          g bucket info "$bucket" >/dev/null 2>&1 || g bucket create "$bucket"
+          g key info "$bucket" >/dev/null 2>&1 || g key create "$bucket" >/dev/null
+          # Read and write (restic prunes), no bucket administration.
+          g bucket allow --read --write "$bucket" --key "$bucket" >/dev/null
+          g bucket set-quotas --max-size ${history.backup.quota} "$bucket" >/dev/null
+          # For the history host only (runbooks/history-host.md, "Install").
+          file=${backupKeyFile}
+          if [ ! -s "$file" ]; then
+            info=$(g key info "$bucket" --show-secret)
+            {
+              echo "AWS_ACCESS_KEY_ID=$(awk '/^Key ID:/ {print $3}' <<<"$info")"
+              echo "AWS_SECRET_ACCESS_KEY=$(awk '/^Secret key:/ {print $3}' <<<"$info")"
+            } > "$file.tmp"
+            mv "$file.tmp" "$file"
+          fi
+        '';
+      };
+
+      # Garage listens on loopback only (garage/compose.yaml); this hands
+      # the history host's connections to it. The socket listens on every
+      # interface, and the firewall admits it on tailscale0 (trusted) only;
+      # the tailnet policy lets only tag:history reach the port.
+      history-backup-garage-proxy = {
+        description = "Garage S3 for the history host's backups, over the tailnet";
+        after = ["garage.service"];
+        requires = ["garage.service"];
+        serviceConfig = {
+          ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:3900";
+          DynamicUser = true;
+          PrivateTmp = true;
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          MemoryMax = "32M";
+        };
+      };
+
       vmagent-history-key = {
         description = "Restart vmagent-history for a changed metrics key";
         serviceConfig = {
@@ -471,6 +532,11 @@ in {
       OnUnitActiveSec = "30s";
       AccuracySec = "1s";
     };
+  };
+
+  systemd.sockets.history-backup-garage-proxy = {
+    wantedBy = ["sockets.target"];
+    listenStreams = [(toString history.backup.garageProxyPort)];
   };
 
   systemd.paths.vmagent-history-key = {

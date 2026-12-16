@@ -5,6 +5,11 @@
 # the metrics0 bridge and refuses it on the tailnet; the public interfaces
 # never accept it. The main collector exports them (otelcol.yaml,
 # prometheus/hostnet).
+#
+# Also the history host's own disk, memory and OOM kills, from its node
+# exporter over the tailnet (june repository's status pager and the history
+# itself read them; agent-infra runbooks/history-host.md, "Disk"): only
+# this collector, in the host's network namespace, reaches the tailnet.
 
 receivers:
   host_metrics:
@@ -19,6 +24,21 @@ receivers:
         metrics:
           system.network.conntrack.count: {enabled: true}
           system.network.conntrack.max: {enabled: true}
+  prometheus/history:
+    config:
+      scrape_configs:
+        - job_name: history
+          scrape_interval: 60s
+          scrape_timeout: 10s
+          static_configs:
+            # hosts/history/ports.nix (host, nodeExporter).
+            - targets: ["history.takaya-buri.ts.net:9100"]
+              labels: {deployment: history}
+          metric_relabel_configs:
+            # The few that size the host; everything else stays there.
+            - source_labels: [__name__]
+              action: keep
+              regex: "node_filesystem_(avail|size)_bytes|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_pressure_memory_(waiting|stalled)_seconds_total|node_vmstat_oom_kill|node_load1"
 
 processors:
   memory_limiter:
@@ -41,6 +61,6 @@ service:
       level: none
   pipelines:
     metrics:
-      receivers: [host_metrics]
+      receivers: [host_metrics, prometheus/history]
       processors: [memory_limiter, batch]
       exporters: [prometheus]

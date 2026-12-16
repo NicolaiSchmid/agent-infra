@@ -89,6 +89,10 @@ receivers:
       scrape_configs:
         - job_name: hostnet
           scrape_interval: 15s
+          # The history host's series keep their own job and deployment
+          # (otelcol-hostnet.yaml, prometheus/history); black's network
+          # counters carry none and get job hostnet.
+          honor_labels: true
           static_configs:
             - targets: ["host.docker.internal:13302"]
   host_metrics:
@@ -184,7 +188,7 @@ processors:
     metric_statements:
       - context: datapoint
         statements:
-          - set(attributes["deployment"], "black")
+          - set(attributes["deployment"], "black") where attributes["deployment"] == nil
   batch: {}
 
 exporters:

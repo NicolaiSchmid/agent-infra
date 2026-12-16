@@ -1,19 +1,19 @@
-# The history host: an IONOS Cloud Cube (june repository,
-# infra/cloud/observability/ionos) that keeps the full history of black's
-# metrics (VictoriaMetrics) and logs (VictoriaLogs), shipped from black over
-# the tailnet (hosts/black/metrics.nix). Read only by agents on Atlas and the
-# Mac, over the tailnet: PromQL and LogsQL, no UI (runbooks/observability.md).
-# Not on black, because black is what it watches; with IONOS Cloud, which is
-# already a subprocessor bound to § 203 StGB, because logs can carry client
-# content.
+# The history host: an IONOS SE VPS S+ (1 vCore, 2 GB, 60 GB NVMe), ordered
+# once by hand (runbooks/history-host.md, "Install"), that keeps the full
+# history of black's metrics (VictoriaMetrics) and logs (VictoriaLogs),
+# shipped from black over the tailnet (hosts/black/history-shipping.nix).
+# Read only by agents on Atlas and the Mac, over the tailnet: PromQL and
+# LogsQL, no UI (runbooks/observability.md). Not on black, because black is
+# what it watches; with IONOS SE, whose data processing agreement (v1.4,
+# section 5.4) binds it to § 203 StGB, because logs can carry client content.
 #
 # Reachable only over the tailnet: tailscale0 is the only trusted interface
 # and the public interface accepts nothing at all. The host joins the
 # tailnet by itself on first boot, with a one-off auth key that the install
 # places on its disk (runbooks/history-host.md, "Install"). Who on the
-# tailnet may reach it is the tailnet policy's tag:history rule. Disks are
-# not encrypted in the VM: IONOS encrypts its NVMe and block storage at
-# rest, and its § 203 commitment is the legal basis.
+# tailnet may reach it is the tailnet policy's tag:history rule. The disk
+# is not encrypted in the VM; the § 203 commitment is the legal basis
+# (runbooks/history-host.md).
 {
   lib,
   pkgs,
@@ -39,8 +39,8 @@ in {
   };
   boot.loader.efi.canTouchEfiVariables = false;
   boot.initrd.availableKernelModules = ["virtio_pci" "virtio_blk" "virtio_scsi" "virtio_net" "nvme" "ahci" "sd_mod"];
-  # The remote console of the Data Center Designer, for a host that does
-  # not come up on the network.
+  # The Cloud Panel's remote console, for a host that does not come up on
+  # the network.
   boot.kernelParams = ["console=tty0" "console=ttyS0,115200n8"];
 
   networking.hostName = "history";
@@ -86,8 +86,24 @@ in {
     };
   };
 
-  environment.systemPackages = with pkgs; [cloud-utils curl e2fsprogs htop jq];
+  # The host's own disk, memory and OOM kills, for black's collector, which
+  # reads it over the tailnet (hosts/black/metrics/otelcol-hostnet.yaml) so
+  # the pager can see a filling disk before 80 % and the history keeps it
+  # (runbooks/history-host.md, "Disk"). Only the root file system: the
+  # history shares it with the OS.
+  services.prometheus.exporters.node = {
+    enable = true;
+    port = (import ./ports.nix).nodeExporter;
+    # Reached over tailscale0 (trusted) only.
+    openFirewall = false;
+    extraFlags = ["--collector.filesystem.mount-points-exclude=^/.+"];
+  };
+  systemd.services.prometheus-node-exporter.serviceConfig.MemoryMax = "48M";
 
+  environment.systemPackages = with pkgs; [curl e2fsprogs htop jq];
+
+  # Half of the 2 GB as compressed swap: room for a query peak or a backup
+  # beside the stores' limits (stores.nix), never a reason to raise them.
   zramSwap = {
     enable = true;
     memoryPercent = 50;

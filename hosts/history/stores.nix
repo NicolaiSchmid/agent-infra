@@ -1,22 +1,20 @@
 # VictoriaMetrics and VictoriaLogs, single-node, at the versions of the
-# pinned nixpkgs (flake.lock), with their data on the data disk (disko.nix).
+# pinned nixpkgs (flake.lock), on the VPS's one disk (disko.nix).
 # Kept indefinitely (Nicolai Schmid, 2026-12-15): retention 100 years, the
 # longest both accept. No authentication of their own: the tailnet policy is
 # the gate, and the firewall admits their ports on tailscale0 only.
 #
 # The NixOS modules run both with DynamicUser, so their state lives in
-# /var/lib/private/<name>, which is the data disk's mount point.
+# /var/lib/private/<name>.
+#
+# Memory: the VPS S+ has 2 GB and zram (configuration.nix). Each store has
+# a cache budget and a hard cgroup limit, and queries are bounded in number
+# and size, so an agent's oversized query fails with an error (or, at
+# worst, restarts that one store) instead of taking the host down. The
+# budget for every unit is in runbooks/history-host.md, "Size and cost".
 _: let
   ports = import ./ports.nix;
 in {
-  # The data disk (one ext4 partition labelled history-data, formatted once
-  # at installation, never by disko; disko.nix). Growing it: an IONOS resize,
-  # `growpart`, an online `resize2fs` (runbooks/history-host.md).
-  fileSystems."/var/lib/private" = {
-    device = "/dev/disk/by-label/history-data";
-    fsType = "ext4";
-    options = ["noatime"];
-  };
   # systemd wants this directory private.
   systemd.tmpfiles.rules = ["d /var/lib/private 0700 root root -"];
 
@@ -37,6 +35,23 @@ in {
       # is 105,409 points.
       "-search.maxQueryDuration=5m"
       "-search.maxPointsPerTimeseries=120000"
+      # Caches, explicitly, inside the unit's MemoryMax below; the rest is
+      # for ingestion and queries.
+      "-memory.allowedBytes=256MiB"
+      # Two queries at a time, the next waits up to 10 s, then gets an
+      # error. Each query may hold at most 128 MiB of intermediate results
+      # and touch at most 100,000 series, else it fails with an error
+      # naming the limit; black exports fewer series than that
+      # (runbooks/black-metrics.md, "Resources").
+      "-search.maxConcurrentRequests=2"
+      "-search.maxQueueDuration=10s"
+      "-search.maxMemoryPerQuery=128MiB"
+      "-search.maxUniqueTimeseries=100000"
+      # Stop taking writes while 3 GB are left, before the disk is full:
+      # vmagent on black buffers and the pager reports the failed sends
+      # (runbooks/observability.md, "Delivery"). The early warning at 80 %
+      # comes from the node exporter (configuration.nix).
+      "-storage.minFreeDiskSpaceBytes=3GB"
       # A backup snapshot left behind by a run that died is dropped after a
       # day (backup.nix runs at most 6 hours).
       "-snapshotsMaxAge=1d"
@@ -54,17 +69,29 @@ in {
       # The largest line VictoriaLogs takes (default 256 KiB); black's Vector
       # cuts a function log's lines above 1.5 MB (history-shipping.nix).
       "-insert.maxLineSizeBytes=2MB"
+      # As for VictoriaMetrics: caches, two queries at a time, 10 s of
+      # queueing. VictoriaLogs has no per-query memory limit; MemoryMax is
+      # its bound, and `| limit` and a bounded `_time` keep queries small
+      # (runbooks/observability.md).
+      "-memory.allowedBytes=160MiB"
+      "-search.maxConcurrentRequests=2"
+      "-search.maxQueueDuration=10s"
+      # After VictoriaMetrics stops at 3 GB, logs stop at 2 GB: the OS
+      # keeps its room.
+      "-storage.minFreeDiskSpaceBytes=2GB"
       # As for VictoriaMetrics: an abandoned backup snapshot goes after a day.
       "-snapshotsMaxAge=1d"
     ];
   };
 
-  systemd.services.victoriametrics.unitConfig = {
-    RequiresMountsFor = ["/var/lib/private"];
-    ConditionPathExists = ports.readyMarker;
+  systemd.services.victoriametrics = {
+    unitConfig.ConditionPathExists = ports.readyMarker;
+    # A query over the limit kills only this store, which restarts
+    # (Restart=on-failure from the module); black's vmagent buffers meanwhile.
+    serviceConfig.MemoryMax = "640M";
   };
-  systemd.services.victorialogs.unitConfig = {
-    RequiresMountsFor = ["/var/lib/private"];
-    ConditionPathExists = ports.readyMarker;
+  systemd.services.victorialogs = {
+    unitConfig.ConditionPathExists = ports.readyMarker;
+    serviceConfig.MemoryMax = "448M";
   };
 }

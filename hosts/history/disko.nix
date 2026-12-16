@@ -1,11 +1,11 @@
-# The OS disk of the IONOS Cloud Cube (june repository,
-# infra/cloud/observability/ionos): its NVMe volume, fixed in size with the
-# Cube. The history lives on a separate block storage volume, which is
-# deliberately not here: disko formats what it manages, and an install must
-# never format the history. That volume is formatted once by hand
-# (runbooks/history-host.md, "Install") and mounted by label (stores.nix).
+# The IONOS SE VPS's only disk (60 GB NVMe on VPS S+): the operating system
+# and the history (/var/lib/private, stores.nix) share one ext4 root. There
+# is no separate data volume, so disko formats the history too whenever it
+# runs: only nixos-anywhere runs it, and only on a host proven to hold no
+# history or whose history is safe in the backup (runbooks/history-host.md,
+# "Install", step 4, and "Reinstall"). nixos-rebuild never formats.
 #
-# GPT with a BIOS boot partition and an ESP, so GRUB boots whether the Cube
+# GPT with a BIOS boot partition and an ESP, so GRUB boots whether the VPS
 # starts it by BIOS or UEFI.
 let
   inherit (import ./ports.nix) osDisk;
@@ -35,7 +35,10 @@ in {
           content = {
             type = "filesystem";
             format = "ext4";
+            # Found by the pre-install check (runbooks/history-host.md).
+            extraArgs = ["-L" "history-root"];
             mountpoint = "/";
+            mountOptions = ["noatime"];
           };
         };
       };
