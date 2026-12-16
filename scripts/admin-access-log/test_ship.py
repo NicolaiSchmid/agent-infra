@@ -101,13 +101,16 @@ class EventsTest(unittest.TestCase):
             syslog('sshd', 'Connection closed by invalid user admin 198.51.100.7 port 4022 [preauth]'),
             syslog('sshd', 'Received disconnect from 198.51.100.7 port 4022:11: Bye Bye [preauth]'),
             syslog('sshd', 'Invalid user test user from 198.51.100.7 port 4025'),
+            syslog('sshd', 'Failed publickey for root from 198.51.100.7 port 4026 ssh2: ED25519 SHA256:Zz09'),
         ], 'black')
         self.assertEqual([(e['kind'], e['actor'], e['detail']['reason']) for e in out], [
             ('ssh_login_failed', 'admin', 'invalid_user'),
             ('ssh_login_failed', 'root', 'no_accepted_key'),
             ('ssh_login_failed', 'oracle', 'invalid_user'),
             ('ssh_login_failed', 'test user', 'invalid_user'),
+            ('ssh_login_failed', 'root', 'failed_publickey'),
         ])
+        self.assertEqual(out[-1]['detail']['key_fingerprint'], 'SHA256:Zz09')
 
     def test_lines_not_from_root_are_ignored(self):
         self.assertEqual(ship.events([syslog('sshd', 'Accepted publickey for root from 1.2.3.4 port 1 ssh2',
@@ -399,6 +402,20 @@ class MainTest(unittest.TestCase):
         self.assertIsNone(e[0]['detail']['success'])
         # An orphaned EXECVE still holds the batch end like a SYSCALL does.
         self.assertEqual(ship.incomplete_from(exec_records('401')[1:2]), 0)
+
+    def test_overlapping_chain_past_the_growth_bound_still_moves(self):
+        # Each event opens before the previous one closes, across every read.
+        events = [exec_records(str(500 + i)) for i in range(6)]
+        chain = [events[0][0]]
+        for i in range(6):
+            chain += events[i][1:3] + ([events[i + 1][0]] if i < 5 else []) + events[i][3:]
+        journal = FakeJournal(chain)
+        with tempfile.TemporaryDirectory() as d, patch.object(ship, 'MAX_ENTRIES', 2), \
+                patch.object(ship, 'MAX_GROWTH', 2):
+            puts = self.run_main(d, journal, ['200'] * 20)
+            self.assertEqual((Path(d) / 'cursor').read_text(), chain[-1]['__CURSOR'])
+        shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
+        self.assertGreaterEqual(len(shipped), 6)
 
     def test_cap_inside_a_burst_of_commands(self):
         # A batch that starts with audit records and ends mid-event.

@@ -71,7 +71,7 @@ SSH_ACCEPTED = re.compile(
 # and port at the end anchor them.
 SSH_FAILED = re.compile(
     r'Failed (?P<method>\S+) for (?P<invalid>invalid user )?(?P<user>.*?) from (?P<ip>\S+) port (?P<port>\d+)'
-    r'(?: \S+)?$')
+    r'(?: [^\s:]+(?:: (?P<key_type>\S+) (?P<fingerprint>\S+))?)?$')
 SSH_INVALID = re.compile(r'Invalid user (?P<user>.*?) from (?P<ip>\S+) port (?P<port>\d+)$')
 SSH_PREAUTH = re.compile(
     r'Connection (?:closed|reset) by authenticating user (?P<user>\S+) (?P<ip>\S+) port (?P<port>\d+) \[preauth\]')
@@ -236,9 +236,11 @@ def syslog_event(entry):
                 detail.update(key_type=m['key_type'], key_fingerprint=m['fingerprint'])
             return 'ssh_login', m['user'], detail
         if m := SSH_FAILED.match(message):
-            return 'ssh_login_failed', m['user'], {
-                'via': 'sshd', 'reason': 'invalid_user' if m['invalid'] else 'failed_' + m['method'],
-                'from': m['ip'], 'port': int(m['port'])}
+            detail = {'via': 'sshd', 'reason': 'invalid_user' if m['invalid'] else 'failed_' + m['method'],
+                      'from': m['ip'], 'port': int(m['port'])}
+            if m['fingerprint']:
+                detail.update(key_type=m['key_type'], key_fingerprint=m['fingerprint'])
+            return 'ssh_login_failed', m['user'], detail
         if m := SSH_INVALID.match(message):
             return 'ssh_login_failed', m['user'], {
                 'via': 'sshd', 'reason': 'invalid_user', 'from': m['ip'], 'port': int(m['port'])}
@@ -393,8 +395,15 @@ def read_entries(cursor, since, now):
                               None if not more else len(entries) // 2)
         if cut > 0 or not entries:
             return entries[:cut], more, not more and cut == len(entries)
-        if not more or give_up:
+        if not more:
             return [], False, False  # only open events so far; the next run sees them whole
+        if give_up:
+            # Overlapping events chain across the largest read: ship it whole
+            # so the cursor moves. A split event ships in two parts, marked
+            # argv_incomplete and syscall_missing; nothing is dropped.
+            print('<4>audit events overlap across a whole batch; one may ship in two marked parts',
+                  file=sys.stderr)
+            return entries, more, False
         limit *= 2  # one event spans the whole batch: read further
 
 
