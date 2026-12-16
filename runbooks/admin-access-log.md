@@ -54,8 +54,13 @@ The kernel sends audit records to auditd (which writes
 socket (enabled on NixOS by default). The shipper reads the journal copy.
 One journal cursor then covers every source: sshd, Tailscale SSH, sudo, su,
 switch-to-configuration and the audit records, in one order. The journal is
-kept 365 days (`modules/log-retention.nix`), so the shipper or IONOS can be
-down for months without losing an entry. auditd's own log rotates after
+kept up to 365 days (`modules/log-retention.nix`), but journald's size cap
+(default 10 % of the file system, at most 4 GiB) can delete earlier, and the
+Docker containers log into the same journal. An outage of the shipper or
+IONOS is therefore bridged for days, not reliably for months. If journald
+deleted entries the shipper had not yet shipped, the next run logs an error
+and its unit ends failed (the gap stays visible in the bucket as missing
+objects). auditd's own log rotates after
 5 × 8 MiB, which a busy root shell can fill in a day, and `ausearch
 --checkpoint` would add a second cursor that has to advance in step with the
 first. auditd stays on as the local copy and keeps the records out of the
@@ -238,6 +243,9 @@ lines are matched by wording, not by a documented format.
 
 ## Operations
 
+- An event whose audit records are still incomplete waits for the next run;
+  after 60 seconds it ships with what arrived (`argv: null` if EXECVE is
+  missing).
 - Backlog after an outage: each run ships up to 50 objects of at most 5,000
   journal entries and continues next minute; the cursor never skips.
 - First run on a new host ships the last 24 hours (`firstRunSince`). That

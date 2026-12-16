@@ -44,6 +44,8 @@ AUDIT_KEY = 'admin_exec'
 # audit event (SYSCALL, EXECVE, CWD, ...) lands in the same batch.
 SETTLE_SECONDS = 5
 MAX_ENTRIES = 5000
+# An audit event still missing records after this long has lost them.
+STALE_SECONDS = 60
 MAX_BATCHES = 50
 # One command's argv is cut at this many characters in total.
 MAX_ARGV_CHARS = 16384
@@ -166,9 +168,11 @@ def root_command(entries):
     for entry in entries:
         by_type.setdefault(field(entry, '_AUDIT_TYPE_NAME') or '', []).append(field(entry, 'MESSAGE') or '')
     syscall = audit_fields((by_type.get('SYSCALL') or [''])[0])
-    if unquote(syscall.get('key', '')) != AUDIT_KEY or 'EXECVE' not in by_type:
+    if unquote(syscall.get('key', '')) != AUDIT_KEY:
         return None
-    argv, truncated = execve_argv(by_type['EXECVE'])
+    # Without EXECVE (records lost, see incomplete_from) the command is still
+    # recorded, its argv as missing.
+    argv, truncated = execve_argv(by_type['EXECVE']) if 'EXECVE' in by_type else (None, False)
     cwd = audit_fields((by_type.get('CWD') or [''])[0]).get('cwd')
     auid = syscall.get('auid')
     detail = {
@@ -297,10 +301,12 @@ def line(host, at, kind, actor, detail):
             'actor': actor if actor is not None else 'unknown', 'detail': detail}
 
 
-def incomplete_from(entries):
-    """Index where a capped batch may end: before the earliest syscall event
-    that lacks its PROCTITLE record (the last one the kernel writes for it),
-    moved back further while an earlier event still has records past it."""
+def incomplete_from(entries, now):
+    """Index where a batch may end without splitting an audit event: before
+    the earliest syscall event that lacks its PROCTITLE record (the last one
+    the kernel writes for it), moved back while an earlier event still has
+    records past it. An event older than STALE_SECONDS counts as complete:
+    its missing records are not coming."""
     first, last, started, done = {}, {}, set(), set()
     for i, entry in enumerate(entries):
         if field(entry, '_TRANSPORT') != 'audit':
@@ -313,7 +319,9 @@ def incomplete_from(entries):
             started.add(key)
         elif kind == 'PROCTITLE':
             done.add(key)
-    cut = min((first[k] for k in started - done), default=len(entries))
+    stale = (now - STALE_SECONDS) * 1_000_000
+    open_events = [k for k in started - done if realtime(entries[first[k]]) > stale]
+    cut = min((first[k] for k in open_events), default=len(entries))
     while True:
         crossing = [first[k] for k in first if first[k] < cut <= last[k]]
         if not crossing:
@@ -322,14 +330,26 @@ def incomplete_from(entries):
 
 
 def read_entries(cursor, since, now):
-    """Up to MAX_ENTRIES journal entries after the cursor (or since the epoch
-    second `since` on the first run), settled for SETTLE_SECONDS.
+    """Journal entries after the cursor (or since the epoch second `since` on
+    the first run), settled for SETTLE_SECONDS, ending where no audit event is
+    split (incomplete_from).
 
-    Returns (entries, more): more is True when the cap cut the read short. Then
-    the read ends before the first syscall event whose records are not all in
-    yet, so the records of one command (possibly interleaved with others)
-    stay in one batch.
+    Returns (entries, more): more is True when the cap cut the read short. An
+    empty list with more False means nothing can be committed yet.
     """
+    limit = MAX_ENTRIES
+    while True:
+        entries, more = read_journal(cursor, since, now, limit)
+        cut = incomplete_from(entries, now)
+        if cut > 0 or not entries:
+            return entries[:cut], more
+        if not more:
+            return [], False  # only open events so far; the next run sees them whole
+        limit *= 2  # one event spans the whole batch: read further
+
+
+def read_journal(cursor, since, now, limit):
+    """Up to `limit` matching journal entries; (entries, more)."""
     # --all: without it journalctl prints null for fields over 4096 bytes,
     # which would drop a long command's EXECVE record.
     args = ['journalctl', '--output=json', '--all', '--no-pager', '--quiet',
@@ -339,7 +359,7 @@ def read_entries(cursor, since, now):
     entries, more = [], False
     try:
         for raw in proc.stdout:
-            if len(entries) == MAX_ENTRIES:
+            if len(entries) == limit:
                 more = True
                 break
             entries.append(json.loads(raw))
@@ -350,11 +370,24 @@ def read_entries(cursor, since, now):
         status = proc.wait()
     if not more and status != 0:
         raise SystemExit(f'journalctl exited {status}')
-    if more:
-        cut = incomplete_from(entries)
-        if cut > 0:  # one event never fills a batch; keep it whole if it does
-            entries = entries[:cut]
     return entries, more
+
+
+def journal_gap(cursor):
+    """True when journald already deleted entries after the cursor (its size
+    cap), so the bucket misses them. A cursor's t= field is its realtime."""
+    stamp = dict(part.partition('=')[::2] for part in cursor.split(';')).get('t')
+    if not stamp:
+        return False
+    proc = subprocess.Popen(['journalctl', '--output=json', '--no-pager', '--quiet'],
+                            stdout=subprocess.PIPE, text=True)
+    try:
+        oldest = proc.stdout.readline()
+    finally:
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
+    return bool(oldest) and int(json.loads(oldest)['__REALTIME_TIMESTAMP']) > int(stamp, 16)
 
 
 def read_credentials(path):
@@ -431,6 +464,10 @@ def main(argv=None):
     since_file = args.state / 'since'
     if not cursor_file.exists() and not since_file.exists():
         save(since_file, str(int(time.time()) - args.first_run_since))
+    gap = cursor_file.exists() and journal_gap(cursor_file.read_text().strip())
+    if gap:
+        print('<3>journald deleted entries after the cursor before they were shipped; '
+              'the bucket has a gap (runbooks/admin-access-log.md)', file=sys.stderr)
     shipped = 0
     for _ in range(MAX_BATCHES):
         cursor = cursor_file.read_text().strip() if cursor_file.exists() else None
@@ -452,6 +489,8 @@ def main(argv=None):
         if not more:
             break
     print(f'shipped {shipped} events')
+    if gap:
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':
