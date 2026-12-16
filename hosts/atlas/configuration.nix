@@ -176,6 +176,19 @@ in {
   '';
   environment.sessionVariables.TMPDIR = "/srv/agents-state/tmp";
 
+  # pnpm's default import method ("auto") reflinks store files when the first
+  # clone in a run succeeds. XFS refuses a reflink with ENOSPC when the AG that
+  # holds the *source* blocks is under its rmapbt/metadata reservation critical
+  # line, however much the fs has free overall. On 2026-12-16 AG 8 sat ~500
+  # blocks above that line, so installs failed at random ("ENOSPC ... copyfile")
+  # with 200G free, and pnpm does not fall back on ENOSPC. Hardlinks need no
+  # space in the source AG. pnpm 11 reads config.yaml and pnpm 10 reads rc; an
+  # npm_config_* env var would make npm warn about an unknown key.
+  home-manager.users.nicolai.xdg.configFile = {
+    "pnpm/config.yaml".text = "packageImportMethod: hardlink\n";
+    "pnpm/rc".text = "package-import-method=hardlink\n";
+  };
+
   # vitest defaults to one worker per CPU minus one (11 on atlas), per run. On
   # 2026-10-25 parallel agent lanes had 138 vitest workers queued behind the
   # agent-checks cap (load 140). VITEST_MAX_WORKERS (vitest 4+) overrides even
