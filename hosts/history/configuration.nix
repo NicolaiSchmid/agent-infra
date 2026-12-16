@@ -52,6 +52,8 @@ in {
 
   services.openssh = {
     enable = true;
+    # Reached over tailscale0 (trusted) only, never on the public interface.
+    openFirewall = false;
     settings = {
       PasswordAuthentication = false;
       PermitRootLogin = "prohibit-password";
