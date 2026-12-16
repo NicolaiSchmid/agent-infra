@@ -48,8 +48,11 @@ MAX_ENTRIES = 5000
 # times larger at most (entries are slimmed to KEEP_FIELDS, so memory stays
 # well under the unit's limit) before that event counts as having lost records.
 MAX_GROWTH = 8
-KEEP_FIELDS = ('_TRANSPORT', 'SYSLOG_IDENTIFIER', 'MESSAGE', '_UID', '_CMDLINE', '_BOOT_ID', '_AUDIT_ID',
-               '_AUDIT_TYPE_NAME', '_SOURCE_REALTIME_TIMESTAMP', '__REALTIME_TIMESTAMP', '__CURSOR')
+KEEP_FIELDS = ('_TRANSPORT', 'SYSLOG_IDENTIFIER', 'MESSAGE', '_UID', '_BOOT_ID', '_AUDIT_ID',
+               '_AUDIT_TYPE_NAME', '_SOURCE_REALTIME_TIMESTAMP', '__REALTIME_TIMESTAMP', '__CURSOR',
+               '_CMDLINE')  # last: kept for the nixos switch lines only
+# Raw journal JSON one batch may hold, besides the entry count.
+MAX_BATCH_BYTES = 8 * 1024 * 1024
 # An audit event still missing records after this long has lost them.
 STALE_SECONDS = 60
 MAX_BATCHES = 50
@@ -142,12 +145,14 @@ def unquote(value):
 
 
 def execve_argv(records):
-    """argv from the EXECVE record(s); long arguments come in chunks a<n>[<k>]."""
+    """(argv, truncated, incomplete) from the EXECVE record(s). Long arguments
+    come in chunks a<n>[<k>] with their byte length in a<n>_len; a missing
+    argument or chunk marks the argv incomplete instead of shortening it."""
     fields = {}
     for record in records:
         fields.update(audit_fields(record))
     argc = int(fields.get('argc', '0') or 0)
-    argv = []
+    argv, incomplete = [], False
     for i in range(argc):
         if f'a{i}' in fields:
             argv.append(unquote(fields[f'a{i}']))
@@ -157,15 +162,19 @@ def execve_argv(records):
             chunks.append(fields[f'a{i}[{k}]'])
             k += 1
         # Each chunk is quoted or hex on its own; join the bytes, then decode.
-        argv.append(b''.join(map(raw_bytes, chunks)).decode('utf-8', 'replace'))
+        data = b''.join(map(raw_bytes, chunks))
+        length = fields.get(f'a{i}_len', '')
+        if not chunks or not length.isdigit() or len(data) != int(length):
+            incomplete = True
+        argv.append(data.decode('utf-8', 'replace'))
     total, cut = 0, []
     for arg in argv:
         if total + len(arg) > MAX_ARGV_CHARS:
             cut.append(arg[:MAX_ARGV_CHARS - total])
-            return cut, True
+            return cut, True, incomplete
         cut.append(arg)
         total += len(arg)
-    return cut, False
+    return cut, False, incomplete
 
 
 def root_command(entries):
@@ -178,7 +187,7 @@ def root_command(entries):
         return None
     # Without EXECVE (records lost, see incomplete_from) the command is still
     # recorded, its argv as missing.
-    argv, truncated = execve_argv(by_type['EXECVE']) if 'EXECVE' in by_type else (None, False)
+    argv, truncated, incomplete = execve_argv(by_type['EXECVE']) if 'EXECVE' in by_type else (None, False, True)
     cwd = audit_fields((by_type.get('CWD') or [''])[0]).get('cwd')
     auid = syscall.get('auid')
     detail = {
@@ -192,6 +201,8 @@ def root_command(entries):
     }
     if truncated:
         detail['argv_truncated'] = True
+    if incomplete:
+        detail['argv_incomplete'] = True
     return iso(entries[0]), 'root_command', user_name(auid), detail
 
 
@@ -367,14 +378,17 @@ def read_journal(cursor, since, now, limit):
             f'--until=@{int(now) - SETTLE_SECONDS}']
     args.append(f'--after-cursor={cursor}' if cursor else f'--since=@{since}')
     proc = subprocess.Popen(args + JOURNAL_MATCHES, stdout=subprocess.PIPE, text=True)
-    entries, more = [], False
+    entries, more, size = [], False, 0
+    budget = MAX_BATCH_BYTES * limit // MAX_ENTRIES
     try:
         for raw in proc.stdout:
-            if len(entries) == limit:
+            size += len(raw)
+            if len(entries) == limit or (entries and size > budget):
                 more = True
                 break
             entry = json.loads(raw)
-            entries.append({k: entry[k] for k in KEEP_FIELDS if k in entry})
+            keep = KEEP_FIELDS if entry.get('SYSLOG_IDENTIFIER') == 'nixos' else KEEP_FIELDS[:-1]
+            entries.append({k: entry[k] for k in keep if k in entry})
     finally:
         if more:
             proc.kill()

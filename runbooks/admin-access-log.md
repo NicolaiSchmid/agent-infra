@@ -49,26 +49,29 @@ host) imports the module and sets the same options.
 
 ### Why the journal is the only source
 
-The kernel sends audit records to auditd (which writes
-`/var/log/audit/audit.log`) and, as a multicast copy, to journald's audit
-socket (enabled on NixOS by default). The shipper reads the journal copy.
-One journal cursor then covers every source: sshd, Tailscale SSH, sudo, su,
-switch-to-configuration and the audit records, in one order. The journal is
-kept up to 365 days (`modules/log-retention.nix`), but journald's size cap
-(default 10 % of the file system, at most 4 GiB) can delete earlier, and the
-Docker containers log into the same journal. An outage of the shipper or
-IONOS is therefore bridged for days, not reliably for months. If journald
-deleted entries the shipper had not yet shipped, the next run logs an error
-and its unit ends failed (the gap stays visible in the bucket as missing
-objects). auditd's own log rotates after
-5 × 8 MiB, which a busy root shell can fill in a day, and `ausearch
---checkpoint` would add a second cursor that has to advance in step with the
-first. auditd stays on as the local copy (deleted after 365 days like the
-journal) and keeps the records out of the kernel log. After the switch,
-compare both copies once: the count of
-`ausearch -k admin_exec -i --start today | grep -c '^type=EXECVE'` must
-match `journalctl _TRANSPORT=audit _AUDIT_TYPE_NAME=EXECVE --since today | wc -l`
-(journald's rate limit is meant for units, not for kernel audit records).
+The kernel sends audit records to auditd and, as a multicast copy, to
+journald's audit socket (enabled on NixOS by default). auditd runs with
+`write_logs = no`: it takes the records so they stay out of the kernel log,
+and the journal is the one local copy, deleted after 365 days like every host
+log. auditd's own file would rotate by size only, keeping a quiet host's
+records longer, and `ausearch --checkpoint` would add a second cursor that
+has to advance in step with the first.
+
+The shipper reads the journal. One journal cursor covers every source:
+sshd, Tailscale SSH, sudo, su, switch-to-configuration and the audit records,
+in one order. The journal is kept up to 365 days
+(`modules/log-retention.nix`), but journald's size cap (default 10 % of the
+file system, at most 4 GiB) can delete earlier, and the Docker containers log
+into the same journal. An outage of the shipper or IONOS is therefore bridged
+for days, not reliably for months. If journald deleted entries the shipper
+had not yet shipped, the next run logs an error and its unit ends failed (the
+gap stays visible in the bucket as missing objects).
+
+After the switch, check once that audit records reach the journal unthrottled:
+`auditctl -s` shows `lost 0`, and a burst such as
+`for i in $(seq 500); do /run/current-system/sw/bin/true; done` in a root
+SSH session yields 500 more
+`journalctl _TRANSPORT=audit _AUDIT_TYPE_NAME=EXECVE` entries.
 
 Only entries from these journal sources are read: `_TRANSPORT=audit` and the
 syslog identifiers `sshd`, `sshd-session`, `sshd-auth`, `sudo`, `su`, `nixos`

@@ -10,8 +10,8 @@
 # failure), sudo and su, every command run with euid 0 from a login session
 # (auditd execve), and NixOS system switches. Everything is read from the
 # journal, so one cursor covers all sources and the 365-day journal
-# (log-retention.nix) bridges any outage of the store. Bucket setup, key
-# provisioning, verification and the event format:
+# (log-retention.nix, within journald's size cap) bridges an outage of the
+# store. Bucket setup, key provisioning, verification and the event format:
 # runbooks/admin-access-log.md.
 {
   config,
@@ -66,10 +66,15 @@ in {
       }
     ];
 
-    security.auditd.enable = true;
-    # auditd's file copy follows the host's 365-day deletion
-    # (log-retention.nix); its rotation alone is by size only.
-    systemd.tmpfiles.rules = ["e /var/log/audit - - - 365d"];
+    # auditd takes the records from the kernel so they stay out of the kernel
+    # log, but writes no file: the journal (which journald's audit socket
+    # fills) is the one local copy, deleted after 365 days like every host
+    # log. auditd's file rotates by size only and would keep a quiet host's
+    # records longer.
+    security.auditd = {
+      enable = true;
+      settings.write_logs = "no";
+    };
     security.audit = {
       enable = true;
       # A root shell during a rebuild can exec thousands of processes a
@@ -124,7 +129,7 @@ in {
         ProtectControlGroups = true;
         RestrictAddressFamilies = ["AF_UNIX" "AF_INET" "AF_INET6"];
         CapabilityBoundingSet = "";
-        MemoryMax = "256M";
+        MemoryMax = "512M";
       };
     };
 

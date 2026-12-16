@@ -64,6 +64,14 @@ class EventsTest(unittest.TestCase):
         e = self.one(exec_records('78', argv=argv))
         self.assertEqual(e['detail']['argv'], ['echo', 'a b', 'abcdef', 'abc \u00e4'])
 
+    def test_missing_argument_chunk_marks_argv_incomplete(self):
+        argv = 'argc=3 a0="echo" a2="x" a1_len=6 a1[0]=616263'
+        e = self.one(exec_records('82', argv=argv))
+        self.assertEqual(e['detail']['argv'], ['echo', 'abc', 'x'])
+        self.assertTrue(e['detail']['argv_incomplete'])
+        e = self.one(exec_records('83', argv='argc=2 a0="echo" a1_len=3 a1[0]=616263'))
+        self.assertNotIn('argv_incomplete', e['detail'])
+
     def test_long_argv_is_cut(self):
         big = 'x' * (ship.MAX_ARGV_CHARS + 10)
         e = self.one(exec_records('79', argv=f'argc=2 a0="sh" a1="{big}"'))
@@ -321,6 +329,14 @@ class MainTest(unittest.TestCase):
             puts = self.run_main(d, journal, ['200'] * 4)
         shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
         self.assertEqual([e['detail']['argv'] for e in shipped], [['ls', '-la']] * 4)
+
+    def test_byte_budget_ends_a_batch(self):
+        records = [syslog('sshd', f'Invalid user u{i} from 1.2.3.4 port {i}', __CURSOR=f'c{i}') for i in range(4)]
+        journal = FakeJournal(records)
+        size = len(json.dumps(records[0])) + 1
+        with tempfile.TemporaryDirectory() as d, patch.object(ship, 'MAX_BATCH_BYTES', 2 * size + 5):
+            puts = self.run_main(d, journal, ['200'] * 2)
+        self.assertEqual([len(body.splitlines()) for _, _, body in puts], [2, 2])
 
     def test_cap_inside_a_burst_of_commands(self):
         # A batch that starts with audit records and ends mid-event.
