@@ -95,15 +95,15 @@ One JSON object per line:
 | `ssh_login` | sshd `Accepted …`, tailscaled `audit: SSH login: …` | target user | `via` (`sshd`/`tailscale`), `from`, sshd: `method`, `port`, `key_type`, `key_fingerprint`; Tailscale: `tailnet_user`, `node`, `uid` |
 | `ssh_login_failed` | sshd `Invalid user`, `Failed <method>`, `Connection closed by` / `Disconnected from authenticating user … [preauth]`; tailscaled refusal lines (best effort, no fixed format) | attempted user | `via`, `reason` (`invalid_user`, `failed_<method>`, `no_accepted_key`, `refused`), `from`, `port`; Tailscale: `message` |
 | `sudo` | sudo `COMMAND=` lines and their `(command continued)` lines, su session opens | invoking user | `tool` (`sudo`/`su`), `target_user`, sudo: `command`, `tty`, `cwd`, `denied` when refused, `command_continued` for the rest of a long line |
-| `root_command` | audit `SYSCALL`+`EXECVE`+`CWD` with key `admin_exec`; tailscaled `starting … command` with `--uid=0` | login user (`auid`); Tailscale: tailnet user | `argv` (cut at 16,384 characters, then `argv_truncated`; `argv_incomplete`, `syscall_missing` or `records_incomplete` when audit records were lost or split, then `proctitle` if argv is missing), `exe`, `cwd`, `success`, ids, `session`, `tty`; Tailscale: `via`, `session`, `command` |
+| `root_command` | audit `SYSCALL`+`EXECVE`+`CWD` with key `admin_exec`; tailscaled `starting … command` with `--uid=0` | login user (`auid`); Tailscale: tailnet user | `argv` (cut at 16,384 characters, then `argv_truncated`; `argv_incomplete`, `syscall_missing` or `records_incomplete` when audit records were lost or split, then `proctitle` if argv is missing), `exe`, `cwd`, `success`, ids, `session`, `tty`, `audit_id` (`<boot id>:<serial>`, joins split parts); Tailscale: `via`, `session`, `command` |
 | `system_switch` | `nixos` lines of switch-to-configuration | `root` | `phase` (`started`/`finished`/`failed` with `status`, `message` for other lines), `toplevel`, `action` (`switch`, `boot`, `test`) |
 
 Port 22 is public on black, so `ssh_login_failed` carries the internet's
 login attempts. That is intended: failures are part of the promise.
 
-**Command lines are the content of this log.** Whatever an operator types
-after a root prompt or `sudo` leaves the server in the bucket for 90 days and
-cannot be removed. Never put client data, secrets or tokens on a command line
+**Command lines are the content of this log.** Every program an operator
+starts as root or through `sudo`, with all its arguments, leaves the server
+in the bucket for 90 days and cannot be removed. Never put client data, secrets or tokens on a command line
 on a June server: read secrets from files or stdin (`cat > file`, paste,
 Ctrl-D), pass client identifiers only where the task needs them, and never
 paste document content into `echo`/`printf` arguments.
@@ -291,6 +291,13 @@ lines are matched by wording, not by a documented format.
 
 ## Known limits
 
+- The unit of the log is the program started, not the keystroke. Shell
+  builtins and redirections inside a root shell (`echo … > /etc/file`, `cd`,
+  `export`) start no program and leave no `root_command`; the session's
+  login, its shell and every program it starts are recorded. Recording
+  keystrokes (pam_tty_audit) would also record typed secrets and was left
+  out; file-write rules for paths that hold client data are the option if
+  the DSFA needs more (open question below).
 - Commands run inside containers through `docker exec` show only the
   `docker exec …` command itself; the container processes have no login uid.
 - A root admin can stop the timer or delete the audit rules. The command
@@ -305,6 +312,9 @@ lines are matched by wording, not by a documented format.
   `nixos-rebuild switch` that touches the rules fail until a reboot.
 
 ## Open
+
+- Whether R2 needs changes by shell builtins too (file-write audit rules on
+  the client-data paths), or the program-level record above suffices.
 
 - Region and endpoint of the bucket (Object Lock availability per IONOS
   bucket type), bucket name.

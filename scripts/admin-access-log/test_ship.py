@@ -56,6 +56,7 @@ class EventsTest(unittest.TestCase):
         self.assertEqual(e['detail']['exe'], '/nix/store/x-coreutils/bin/ls')
         self.assertTrue(e['detail']['success'])
         self.assertEqual(e['detail']['session'], '4')
+        self.assertEqual(e['detail']['audit_id'], 'b0:77')
 
     def test_hex_and_chunked_arguments(self):
         # "a b" is hex because of the space; a long argument comes in chunks.

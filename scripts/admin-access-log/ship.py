@@ -223,6 +223,8 @@ def root_command(entries):
         'auid': auid, 'uid': syscall.get('uid'), 'euid': syscall.get('euid'),
         'session': syscall.get('ses'), 'tty': syscall.get('tty'),
         'pid': syscall.get('pid'), 'ppid': syscall.get('ppid'),
+        # Joins the two parts of an event a forced batch split.
+        'audit_id': f"{field(entries[0], '_BOOT_ID')}:{field(entries[0], '_AUDIT_ID')}",
     }
     if truncated:
         detail['argv_truncated'] = True
