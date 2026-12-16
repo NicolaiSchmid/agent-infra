@@ -72,12 +72,6 @@
         ./hosts/black/configuration.nix
       ];
 
-      # Metrics and logs history on an IONOS SE VPS (hosts/history, runbooks/history-host.md).
-      history = mkNixos "history" [
-        inputs.disko.nixosModules.disko
-        ./hosts/history/configuration.nix
-      ];
-
       # Main agent workstation VM on black.
       atlas = mkNixos "atlas" [
         inputs.disko.nixosModules.disko
@@ -108,7 +102,6 @@
       '';
       black = self.nixosConfigurations.black.config.system.build.toplevel;
       atlas = self.nixosConfigurations.atlas.config.system.build.toplevel;
-      history = self.nixosConfigurations.history.config.system.build.toplevel;
     };
 
     packages.${system} = {

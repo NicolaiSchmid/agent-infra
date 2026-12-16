@@ -150,7 +150,7 @@ alert when the history stops receiving (`runbooks/observability.md`,
 The history host's own disk, memory and OOM counters come here too
 (`deployment="history"`, `job="history"`), read over the tailnet by the
 hostnet collector from the host's node exporter
-(`metrics/otelcol-hostnet.yaml`; `runbooks/history-host.md`, "Disk"):
+(`metrics/otelcol-hostnet.yaml`; `compose-services nixos/hosts/history/README.md`, "Disk"):
 technical state only, a fixed list of names.
 
 ## Setup

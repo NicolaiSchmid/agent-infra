@@ -1,5 +1,5 @@
 # Ships everything black's metrics endpoint exposes, and black's logs, to the
-# history host, an IONOS SE VPS (hosts/history; runbooks/observability.md). Both run
+# history host, an IONOS SE VPS (compose-services nixos/hosts/history; runbooks/observability.md). Both run
 # in metrics.slice (metrics.nix) with hard limits of their own, and buffer on
 # disk, bounded, while the history host is unreachable: black's disk is the
 # one thing they must not fill.
@@ -34,14 +34,14 @@
 # the history host over the tailnet through a TCP proxy to Garage's
 # loopback port (history-backup-garage-proxy). The history host encrypts
 # with restic before anything leaves it; black never has the password
-# (hosts/history/backup.nix).
+# (compose-services nixos/hosts/history/backup.nix).
 {stateDir}: {
   config,
   lib,
   pkgs,
   ...
 }: let
-  history = import ./../history/ports.nix;
+  history = import ./history-ports.nix;
   backupKeyFile = "${stateDir}/secrets/history-backup-garage.env";
   inherit (import ./convex/deployments.nix) deployments;
   ports = {
@@ -342,7 +342,7 @@ in {
           '';
         };
         # VictoriaLogs takes events up to 2 MB, measured as sent
-        # (hosts/history/stores.nix): a bigger one keeps what identifies it
+        # (compose-services nixos/hosts/history/stores.nix): a bigger one keeps what identifies it
         # and the start of its message, and says so.
         history_guard = {
           type = "remap";
@@ -427,7 +427,7 @@ in {
             # steady and a 124 MB peak with these, 199 MB without.
             "-promscrape.streamParse"
             # The history host ends silent series after a minute instead
-            # (hosts/history/stores.nix, -search.maxStalenessInterval).
+            # (compose-services nixos/hosts/history/stores.nix, -search.maxStalenessInterval).
             "-promscrape.noStaleMarkers"
             "-memory.allowedBytes=64MiB"
             "-loggerLevel=WARN"
@@ -486,7 +486,7 @@ in {
           # Read and write (restic prunes), no bucket administration.
           g bucket allow --read --write "$bucket" --key "$bucket" >/dev/null
           g bucket set-quotas --max-size ${history.backup.quota} "$bucket" >/dev/null
-          # For the history host only (runbooks/history-host.md, "Install").
+          # For the history host only (compose-services nixos/hosts/history/README.md, "Install").
           file=${backupKeyFile}
           if [ ! -s "$file" ]; then
             info=$(g key info "$bucket" --show-secret)

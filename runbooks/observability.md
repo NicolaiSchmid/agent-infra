@@ -1,8 +1,8 @@
 # Observability: querying black's history
 
 Every metric black's collector exposes and every log line black writes are
-kept, for good, on the history host, an IONOS SE VPS (`hosts/history`; setup and
-recovery in `runbooks/history-host.md`). Agents query it over the tailnet,
+kept, for good, on the history host, an IONOS SE VPS (compose-services `nixos/hosts/history`; setup and
+recovery in `compose-services nixos/hosts/history/README.md`). Agents query it over the tailnet,
 from Atlas or the Mac:
 
 | Store | Paths on `http://history.takaya-buri.ts.net:8427` | Query language |
@@ -10,7 +10,7 @@ from Atlas or the Mac:
 | VictoriaMetrics | `/api/v1/query`, `/api/v1/query_range`, `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values`, `/api/v1/export`, `/api/v1/metadata`, `/api/v1/status/tsdb` | PromQL with VictoriaMetrics' extensions (MetricsQL) |
 | VictoriaLogs | `/select/logsql/...` | LogsQL |
 
-Port 8427 is read-only (vmauth passes only these paths, `hosts/history/query.nix`).
+Port 8427 is read-only (vmauth passes only these paths, `compose-services nixos/hosts/history/query.nix`).
 No UI, no public endpoint, no authentication beyond the tailnet policy: only
 Atlas and the Mac reach the query port, and only black the stores' own
 ports, where it writes (`tag:history`). Decided by
@@ -76,12 +76,12 @@ so `container_id` names those lines too.
 - `history_backup_last_success_timestamp_seconds{store}`: when the nightly
   backup of each store last finished; `history_backup_repository_bytes`:
   the backup bucket's size, against its quota
-  (`runbooks/history-host.md`, "Backups").
+  (`compose-services nixos/hosts/history/README.md`, "Backups").
 - `deployment="history"`, `job="history"`: the history host's own disk,
   memory and OOM counters from its node exporter
   (`node_filesystem_avail_bytes`, `node_memory_MemAvailable_bytes`, ...),
   through black's collector, so they are on metrics.modusservice.com too
-  (`runbooks/history-host.md`, "Disk").
+  (`compose-services nixos/hosts/history/README.md`, "Disk").
 
 **Logs** have three stream fields, so a query that names them is fast:
 
@@ -190,5 +190,5 @@ not on black: an exporter there (for example
 `infra/cloud/llm/azure`; its credential root-only on the history host,
 like the backup key), scraped by a small vmagent on the history host that writes to its
 local VictoriaMetrics with `deployment="azure-openai"`. That is one new
-module, `hosts/history/azure-monitor.nix`, imported from
-`hosts/history/configuration.nix`. Nothing on black changes.
+module, `compose-services nixos/hosts/history/azure-monitor.nix`, imported from
+`compose-services nixos/hosts/history/default.nix`. Nothing on black changes.

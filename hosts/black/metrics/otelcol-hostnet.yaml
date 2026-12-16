@@ -8,7 +8,7 @@
 #
 # Also the history host's own disk, memory and OOM kills, from its node
 # exporter over the tailnet (june repository's status pager and the history
-# itself read them; agent-infra runbooks/history-host.md, "Disk"): only
+# itself read them; compose-services nixos/hosts/history/README.md, "Disk"): only
 # this collector, in the host's network namespace, reaches the tailnet.
 
 receivers:
@@ -33,7 +33,7 @@ receivers:
           scrape_interval: 30s
           scrape_timeout: 10s
           static_configs:
-            # hosts/history/ports.nix (host, nodeExporter).
+            # compose-services nixos/hosts/history/ports.nix (host, nodeExporter).
             - targets: ["history.takaya-buri.ts.net:9100"]
               labels: {deployment: history}
           metric_relabel_configs:
