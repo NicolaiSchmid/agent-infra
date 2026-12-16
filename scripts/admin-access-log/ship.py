@@ -84,7 +84,8 @@ TAILSCALE_LOGIN = re.compile(
 TAILSCALE_REFUSED = re.compile(
     r'(?:ssh-conn-\S+|ssh-session\(\S+\)|tailssh): (?!.*\bbe-child\b)'
     r'.*(?:does not permit|rejecting|rejected|access denied)', re.I)
-TAILSCALE_COMMAND = re.compile(r'ssh-session\((?P<session>[^)]*)\): starting (?:non-pty |pty )?command: \[(?P<args>.*)\]$', re.S)
+TAILSCALE_COMMAND = re.compile(
+    r'ssh-session\((?P<session>[^)]*)\): starting (?:non-pty |pty )?command: \[(?P<args>.*?)(?P<close>\])?$', re.S)
 TAILSCALE_AS_USER = re.compile(r'(?:ssh-user|as user) "([^"]*)"')
 SU_OPENED = re.compile(
     r'pam_unix\(su(?:-l)?:session\): session opened for user (?P<target>[^\s(]+)(?:\(uid=\d+\))?'
@@ -161,16 +162,22 @@ def execve_argv(records):
     argc = fields.get('argc', '')
     # Without argc the first EXECVE record is lost: nothing says how many
     # arguments there were.
+    chunked = {}
+    for key, value in fields.items():
+        if m := re.fullmatch(r'a(\d+)\[(\d+)\]', key):
+            chunked.setdefault(int(m[1]), []).append((int(m[2]), value))
     argv, incomplete = [], not argc.isdigit()
-    argc = int(argc) if argc.isdigit() else 0
+    if argc.isdigit():
+        argc = int(argc)
+    else:  # keep the arguments that survived, by their numbers
+        numbers = [int(m[1]) for k in fields if (m := re.fullmatch(r'a(\d+)(?:\[\d+\])?', k))]
+        argc = max(numbers) + 1 if numbers else 0
     for i in range(argc):
         if f'a{i}' in fields:
             argv.append(unquote(fields[f'a{i}']))
             continue
-        chunks, k = [], 0
-        while f'a{i}[{k}]' in fields:
-            chunks.append(fields[f'a{i}[{k}]'])
-            k += 1
+        # Every surviving chunk in order; a lost one shows in the length check.
+        chunks = [value for _, value in sorted(chunked.get(i, []))]
         # Each chunk is quoted or hex on its own; join the bytes, then decode.
         data = b''.join(map(raw_bytes, chunks))
         # a<n>_len counts the encoded characters (hex digits, or the text
@@ -225,7 +232,7 @@ def root_command(entries):
         detail['syscall_missing'] = True
     if 'PROCTITLE' not in by_type:
         detail['records_incomplete'] = True  # the kernel writes PROCTITLE last
-    if argv is None and 'PROCTITLE' in by_type:
+    if (argv is None or incomplete) and 'PROCTITLE' in by_type:
         title = audit_fields(by_type['PROCTITLE'][0]).get('proctitle', '')
         detail['proctitle'] = raw_bytes(title).replace(b'\0', b' ').decode('utf-8', 'replace')
     return iso(entries[0]), 'root_command', user_name(auid), detail
@@ -267,9 +274,12 @@ def syslog_event(entry):
             # covers root sessions that carry no login uid for auditd.
             remote = re.search(r' --remote-user=(\S+)', m['args'])
             command = m['args'].partition(' --cmd=')[2]
-            return 'root_command', remote[1] if remote else 'unknown', {
-                'via': 'tailscale', 'session': m['session'],
-                'command': command[:MAX_ARGV_CHARS], **({'argv_truncated': True} if len(command) > MAX_ARGV_CHARS else {})}
+            detail = {'via': 'tailscale', 'session': m['session'], 'command': command[:MAX_ARGV_CHARS]}
+            if len(command) > MAX_ARGV_CHARS:
+                detail['argv_truncated'] = True
+            if not m['close']:  # a newline in the command split tailscaled's line
+                detail['command_incomplete'] = True
+            return 'root_command', remote[1] if remote else 'unknown', detail
         if TAILSCALE_REFUSED.match(message):
             # Best effort: tailscaled's refusal lines have no fixed format.
             user = TAILSCALE_AS_USER.search(message)

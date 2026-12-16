@@ -70,8 +70,9 @@ class EventsTest(unittest.TestCase):
         e = self.one(exec_records('82', argv=argv))
         self.assertEqual(e['detail']['argv'], ['echo', 'abc', 'x'])
         self.assertTrue(e['detail']['argv_incomplete'])
-        e = self.one(exec_records('84', argv='a1[1]=646566'))
-        self.assertEqual((e['detail']['argv'], e['detail']['argv_incomplete']), ([], True))
+        e = self.one(exec_records('84', argv='a2="x" a1[1]=646566'))
+        self.assertEqual((e['detail']['argv'], e['detail']['argv_incomplete']), (['', 'def', 'x'], True))
+        self.assertEqual(e['detail']['proctitle'], 'ls -la')
         e = self.one(exec_records('83', argv='argc=2 a0="echo" a1_len=6 a1[0]=616263'))
         self.assertNotIn('argv_incomplete', e['detail'])
 
@@ -153,6 +154,9 @@ class EventsTest(unittest.TestCase):
         self.assertEqual((e['kind'], e['actor']), ('root_command', 'someone@github'))
         self.assertEqual(e['detail']['command'], 'systemctl restart traefik; ls')
         self.assertEqual(ship.events([syslog('tailscaled', line.format(uid=1000))], 'black'), [])
+        e = self.one([syslog('tailscaled', line.format(uid=0)[:-1].replace('; ls', '; printf "a'))])
+        self.assertEqual((e['detail']['command'], e['detail']['command_incomplete']),
+                         ('systemctl restart traefik; printf "a', True))
 
     def test_sudo_and_su(self):
         out = ship.events([
