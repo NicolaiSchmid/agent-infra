@@ -141,7 +141,9 @@
         else
           # Cut short before its first switch: nothing of it is complete, so
           # every generation goes; it is uploaded again below.
-          gens=$(rclone lsf --dirs-only "${remote}/victorialogs/partitions/$day/" 2>/dev/null || true)
+          # A missing prefix lists as empty; a failed listing fails the run
+          # and keeps the day pending.
+          gens=$(rclone lsf --dirs-only "${remote}/victorialogs/partitions/$day/")
           for other in $gens; do
             rclone purge "${remote}/victorialogs/partitions/$day/''${other%/}"
           done

@@ -469,6 +469,7 @@ in {
     timerConfig = {
       OnBootSec = "1min";
       OnUnitActiveSec = "30s";
+      AccuracySec = "1s";
     };
   };
 
