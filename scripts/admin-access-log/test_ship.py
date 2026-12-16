@@ -303,6 +303,7 @@ class MainTest(unittest.TestCase):
                 self.run_main(d, journal, ['500'])
             self.assertNotEqual(failed.exception.code, 1)
             self.assertEqual((Path(d) / 'since').read_text(), str(int(T) // 1_000_000 - 3600))
+            self.assertEqual((Path(d) / 'scanned').read_text(), str(int(T) - 3_600_000_000))
             self.run_main(d, journal, ['200'])  # no gap reported
 
     def test_gap_before_the_first_upload_fails_the_run(self):
@@ -384,6 +385,9 @@ class MainTest(unittest.TestCase):
         self.assertEqual(len(e), 1)
         self.assertEqual((e[0]['kind'], e[0]['detail']['argv'], e[0]['detail']['syscall_missing']),
                          ('root_command', ['ls', '-la'], True))
+        self.assertIsNone(e[0]['detail']['success'])
+        # An orphaned EXECVE still holds the batch end like a SYSCALL does.
+        self.assertEqual(ship.incomplete_from(exec_records('401')[1:2]), 0)
 
     def test_cap_inside_a_burst_of_commands(self):
         # A batch that starts with audit records and ends mid-event.
@@ -398,9 +402,10 @@ class MainTest(unittest.TestCase):
             oldest = io.StringIO(json.dumps({'__REALTIME_TIMESTAMP': str(0x200)}) + '\n')
             return type('P', (), {'stdout': oldest, 'kill': lambda s: None, 'wait': lambda s: 0})()
         with patch.object(ship.subprocess, 'Popen', side_effect=lambda *a, **k: proc()):
-            self.assertTrue(ship.journal_gap(cursor='s=a;i=1;b=c;m=1;t=1ff;x=0'))
-            self.assertFalse(ship.journal_gap(cursor='s=a;i=1;b=c;m=1;t=200;x=0'))
-            self.assertFalse(ship.journal_gap(since=0))  # whole seconds: 512 µs is inside
+            self.assertTrue(ship.journal_gap('s=a;i=1;b=c;m=1;t=1ff;x=0', 0))
+            self.assertFalse(ship.journal_gap('s=a;i=1;b=c;m=1;t=200;x=0', 0))
+            self.assertFalse(ship.journal_gap(None, 0x200))
+            self.assertTrue(ship.journal_gap(None, 0x1ff))
 
     def test_curl_error_after_200_is_a_failed_upload(self):
         done = subprocess.CompletedProcess([], 18, stdout='200', stderr='')

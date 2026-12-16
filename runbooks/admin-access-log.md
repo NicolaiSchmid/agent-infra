@@ -258,7 +258,7 @@ lines are matched by wording, not by a documented format.
 - First run on a new host ships the last 24 hours (`firstRunSince`). That
   start is written to `/var/lib/private/admin-access-log/since` once, so
   failed uploads before the first success do not move it.
-- Reset is never needed; deleting both `cursor` and `since` there re-ships
+- Reset is never needed; deleting `cursor`, `since` and `scanned` there re-ships
   the last 24 hours as new objects (duplicates, never loss).
 - Extracts for a client or an auditor: read key, `aws s3 sync` of the
   prefix, `jq` filter on each event's `at`. The day in the object key is the

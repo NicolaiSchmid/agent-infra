@@ -206,7 +206,7 @@ def root_command(entries):
         'argv': argv,
         'exe': unquote(syscall['exe']) if 'exe' in syscall else None,
         'cwd': unquote(cwd) if cwd is not None else None,
-        'success': syscall.get('success') == 'yes',
+        'success': {'yes': True, 'no': False}.get(syscall.get('success')),
         'auid': auid, 'uid': syscall.get('uid'), 'euid': syscall.get('euid'),
         'session': syscall.get('ses'), 'tty': syscall.get('tty'),
         'pid': syscall.get('pid'), 'ppid': syscall.get('ppid'),
@@ -348,7 +348,7 @@ def incomplete_from(entries, now=None, stale_before=None):
         first.setdefault(key, i)
         last[key] = i
         kind = field(entry, '_AUDIT_TYPE_NAME')
-        if kind == 'SYSCALL':
+        if kind in ('SYSCALL', 'EXECVE'):  # EXECVE too: its SYSCALL may be lost
             started.add(key)
         elif kind == 'PROCTITLE':
             done.add(key)
@@ -440,19 +440,14 @@ def oldest_entry():
     return int(json.loads(oldest)['__REALTIME_TIMESTAMP'])
 
 
-def journal_gap(cursor=None, since=None):
-    """True when journald already deleted entries after both the cursor and
-    the second `since` (the scan watermark, or the first run's start while
-    no upload has succeeded yet), so the bucket misses them. A cursor's t=
-    field is its realtime."""
-    after = -1
-    if cursor:
-        stamp = dict(part.partition('=')[::2] for part in cursor.split(';')).get('t')
-        if not stamp:
-            return False
-        after = int(stamp, 16)
-    if since is not None:
-        after = max(after, since * 1_000_000 + 999_999)  # since is in whole seconds
+def journal_gap(cursor, scanned):
+    """True when journald already deleted entries newer than both the cursor
+    and the scan watermark `scanned` (microseconds), so the bucket misses
+    them. A cursor's t= field is its realtime."""
+    after = scanned
+    stamp = dict(part.partition('=')[::2] for part in (cursor or '').split(';')).get('t')
+    if stamp:
+        after = max(after, int(stamp, 16))
     oldest = oldest_entry()
     return oldest is not None and oldest > after
 
@@ -536,19 +531,22 @@ def main(argv=None):
     # The first run's start is fixed once, so retries while the store is
     # unreachable do not let the oldest entries slide out of the window.
     since_file = args.state / 'since'
-    # Second up to which every matching entry was read, even when none came:
-    # journald deleting only entries older than that is no gap.
+    # Microsecond up to which every matching entry was read, even when none
+    # came: journald deleting only entries older than that is no gap.
     scanned_file = args.state / 'scanned'
-    scanned = int(scanned_file.read_text().strip()) if scanned_file.exists() else None
-    if cursor_file.exists():
-        gap = journal_gap(cursor=cursor_file.read_text().strip(), since=scanned)
-    elif since_file.exists():  # a retry: nothing shipped since the first run
-        gap = journal_gap(since=max(int(since_file.read_text().strip()), scanned or 0))
+    if cursor_file.exists() or since_file.exists():
+        gap = journal_gap(cursor_file.read_text().strip() if cursor_file.exists() else None,
+                          int(scanned_file.read_text().strip()))
     else:
         # Never before the oldest entry, so a young host's journal is no gap.
         oldest = oldest_entry()
         start = int(time.time()) - args.first_run_since
-        save(since_file, str(max(start, oldest // 1_000_000 if oldest else start)))
+        if oldest and oldest > start * 1_000_000:
+            save(since_file, str(oldest // 1_000_000))
+            save(scanned_file, str(oldest))
+        else:
+            save(since_file, str(start))
+            save(scanned_file, str(start * 1_000_000))
         gap = False
     # After the first-run start is saved, so a bad key file does not move it.
     credentials = read_credentials(args.credentials)
@@ -563,7 +561,7 @@ def main(argv=None):
         entries, more, complete = read_entries(cursor, since, now)
         if not entries:
             if complete:
-                save(scanned_file, str(int(now) - SETTLE_SECONDS))
+                save(scanned_file, str((int(now) - SETTLE_SECONDS) * 1_000_000))
             break
         batch = events(entries, args.host)
         if batch:
@@ -573,7 +571,7 @@ def main(argv=None):
             shipped += len(batch)
         save(cursor_file, field(entries[-1], '__CURSOR'))
         if complete:
-            save(scanned_file, str(int(now) - SETTLE_SECONDS))
+            save(scanned_file, str((int(now) - SETTLE_SECONDS) * 1_000_000))
         if not more:
             break
     # An empty object at least every HEARTBEAT_SECONDS tells an idle host
