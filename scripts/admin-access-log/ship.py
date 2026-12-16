@@ -535,18 +535,21 @@ def main(argv=None):
     # came: journald deleting only entries older than that is no gap.
     scanned_file = args.state / 'scanned'
     if cursor_file.exists() or since_file.exists():
-        gap = journal_gap(cursor_file.read_text().strip() if cursor_file.exists() else None,
-                          int(scanned_file.read_text().strip()))
+        # scanned is written before since; if a crash lost it anyway, since
+        # is the safe floor.
+        scanned = int(scanned_file.read_text().strip()) if scanned_file.exists() else \
+            int(since_file.read_text().strip()) * 1_000_000 if since_file.exists() else 0
+        gap = journal_gap(cursor_file.read_text().strip() if cursor_file.exists() else None, scanned)
     else:
         # Never before the oldest entry, so a young host's journal is no gap.
         oldest = oldest_entry()
         start = int(time.time()) - args.first_run_since
         if oldest and oldest > start * 1_000_000:
-            save(since_file, str(oldest // 1_000_000))
             save(scanned_file, str(oldest))
+            save(since_file, str(oldest // 1_000_000))
         else:
-            save(since_file, str(start))
             save(scanned_file, str(start * 1_000_000))
+            save(since_file, str(start))
         gap = False
     # After the first-run start is saved, so a bad key file does not move it.
     credentials = read_credentials(args.credentials)

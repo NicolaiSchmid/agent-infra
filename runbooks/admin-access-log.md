@@ -135,6 +135,24 @@ Object Lock can only be switched on when the bucket is created. COMPLIANCE
 means no one, the IONOS account owner included, can delete an object version
 or shorten its retention before the 90 days are over.
 
+Object Lock does not delete anything when the 90 days are over. A lifecycle
+rule does: it puts a delete marker on each object after 91 days (allowed,
+the locked version stays) and removes the then noncurrent version a day
+later, once its lock has expired. Entries hold command lines and login data,
+so they are kept for the retention period and then deleted. Whether 90 days
+is also the deletion deadline the DSFA states is to be confirmed in the DSFA
+pull request; the rule changes with it.
+
+```sh
+aws s3api put-bucket-lifecycle-configuration --endpoint-url $E --region $R --bucket $B \
+  --lifecycle-configuration '{"Rules":[
+    {"ID":"delete-after-retention","Status":"Enabled","Filter":{"Prefix":""},
+     "Expiration":{"Days":91},"NoncurrentVersionExpiration":{"NoncurrentDays":1}},
+    {"ID":"drop-expired-markers","Status":"Enabled","Filter":{"Prefix":""},
+     "Expiration":{"ExpiredObjectDeleteMarker":true}}]}'
+aws s3api get-bucket-lifecycle-configuration --endpoint-url $E --region $R --bucket $B
+```
+
 ## 2. Keys and bucket policy
 
 Three IONOS users without any other Object Storage grants, one S3 key each:
@@ -257,7 +275,10 @@ lines are matched by wording, not by a documented format.
   journal entries and continues next minute; the cursor never skips.
 - First run on a new host ships the last 24 hours (`firstRunSince`). That
   start is written to `/var/lib/private/admin-access-log/since` once, so
-  failed uploads before the first success do not move it.
+  failed uploads before the first success do not move it. A missing key
+  file stops the unit before that first run, so the 24 hours then count
+  from the first run with the key: put the key on the host before the
+  switch (step 3), or raise `firstRunSince` for that host until it ran.
 - Reset is never needed; deleting `cursor`, `since` and `scanned` there re-ships
   the last 24 hours as new objects (duplicates, never loss).
 - Extracts for a client or an auditor: read key, `aws s3 sync` of the

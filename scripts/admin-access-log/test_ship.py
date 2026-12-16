@@ -306,6 +306,13 @@ class MainTest(unittest.TestCase):
             self.assertEqual((Path(d) / 'scanned').read_text(), str(int(T) - 3_600_000_000))
             self.run_main(d, journal, ['200'])  # no gap reported
 
+    def test_lost_scan_watermark_falls_back_to_the_start(self):
+        journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5')])
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'since').write_text(str(int(self.now) - 600))
+            self.run_main(d, journal, ['200'])
+            self.assertTrue((Path(d) / 'cursor').exists())
+
     def test_gap_before_the_first_upload_fails_the_run(self):
         journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5')])
         with tempfile.TemporaryDirectory() as d:
