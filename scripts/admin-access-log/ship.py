@@ -326,13 +326,14 @@ def line(host, at, kind, actor, detail):
             'actor': actor if actor is not None else 'unknown', 'detail': detail}
 
 
-def incomplete_from(entries, now=None):
+def incomplete_from(entries, now=None, stale_before=None):
     """Index where a batch may end without splitting an audit event: before
     the earliest syscall event that lacks its PROCTITLE record (the last one
     the kernel writes for it), moved back while an earlier event still has
-    records past it. With `now` (only for a read that reached the settle edge,
-    never a capped one) an event older than STALE_SECONDS counts as complete:
-    its missing records are not coming."""
+    records past it. With `now` an event older than STALE_SECONDS counts as
+    complete (its missing records are not coming), but only if it starts
+    before index `stale_before`: a capped read leaves its trailing events,
+    whose records may follow past the cap, alone."""
     first, last, started, done = {}, {}, set(), set()
     for i, entry in enumerate(entries):
         if field(entry, '_TRANSPORT') != 'audit':
@@ -346,7 +347,9 @@ def incomplete_from(entries, now=None):
         elif kind == 'PROCTITLE':
             done.add(key)
     stale = -1 if now is None else (now - STALE_SECONDS) * 1_000_000
-    open_events = [k for k in started - done if realtime(entries[first[k]]) > stale]
+    stale_before = len(entries) if stale_before is None else stale_before
+    open_events = [k for k in started - done
+                   if first[k] >= stale_before or realtime(entries[first[k]]) > stale]
     cut = min((first[k] for k in open_events), default=len(entries))
     while True:
         crossing = [first[k] for k in first if first[k] < cut <= last[k]]
@@ -370,7 +373,10 @@ def read_entries(cursor, since, now):
         # a read reaches the edge, or an event that never completes would
         # otherwise make the reads grow without end.
         give_up = not more or limit >= MAX_ENTRIES * MAX_GROWTH
-        cut = incomplete_from(entries, now if give_up else None)
+        # At the growth bound only events in the batch's first half may count
+        # as stale: those block progress, the trailing ones continue next read.
+        cut = incomplete_from(entries, now if give_up else None,
+                              None if not more else len(entries) // 2)
         if cut > 0 or not entries:
             return entries[:cut], more
         if not more or give_up:
@@ -411,13 +417,19 @@ def oldest_entry():
     """Realtime (microseconds) of the oldest entry journald still holds, or None."""
     proc = subprocess.Popen(['journalctl', '--output=json', '--no-pager', '--quiet'],
                             stdout=subprocess.PIPE, text=True)
+    oldest = ''
     try:
         oldest = proc.stdout.readline()
     finally:
-        proc.kill()
+        if oldest:
+            proc.kill()
         proc.stdout.close()
-        proc.wait()
-    return int(json.loads(oldest)['__REALTIME_TIMESTAMP']) if oldest else None
+        status = proc.wait()
+    if not oldest:
+        if status != 0:  # a failed query must not pass for an empty journal
+            raise SystemExit(f'journalctl exited {status}')
+        return None
+    return int(json.loads(oldest)['__REALTIME_TIMESTAMP'])
 
 
 def journal_gap(cursor=None, since=None):

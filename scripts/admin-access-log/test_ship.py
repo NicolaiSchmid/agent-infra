@@ -358,6 +358,17 @@ class MainTest(unittest.TestCase):
             puts = self.run_main(d, journal, ['200'] * 2)
         self.assertEqual([len(body.splitlines()) for _, _, body in puts], [2, 2])
 
+    def test_growth_bound_forces_only_the_blocking_event(self):
+        lost = exec_records('300')[:1]  # SYSCALL only; the rest never came
+        whole = [r for i in range(3) for r in exec_records(str(301 + i))]
+        journal = FakeJournal(lost + whole)
+        self.now += 3600
+        with tempfile.TemporaryDirectory() as d, patch.object(ship, 'MAX_ENTRIES', 3), \
+                patch.object(ship, 'MAX_GROWTH', 2):
+            puts = self.run_main(d, journal, ['200'] * 6)
+        shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
+        self.assertEqual([e['detail']['argv'] for e in shipped], [None] + [['ls', '-la']] * 3)
+
     def test_cap_inside_a_burst_of_commands(self):
         # A batch that starts with audit records and ends mid-event.
         journal = FakeJournal([r for i in range(4) for r in exec_records(str(100 + i))])
