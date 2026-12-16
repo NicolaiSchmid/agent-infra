@@ -301,11 +301,12 @@ def line(host, at, kind, actor, detail):
             'actor': actor if actor is not None else 'unknown', 'detail': detail}
 
 
-def incomplete_from(entries, now):
+def incomplete_from(entries, now=None):
     """Index where a batch may end without splitting an audit event: before
     the earliest syscall event that lacks its PROCTITLE record (the last one
     the kernel writes for it), moved back while an earlier event still has
-    records past it. An event older than STALE_SECONDS counts as complete:
+    records past it. With `now` (only for a read that reached the settle edge,
+    never a capped one) an event older than STALE_SECONDS counts as complete:
     its missing records are not coming."""
     first, last, started, done = {}, {}, set(), set()
     for i, entry in enumerate(entries):
@@ -319,7 +320,7 @@ def incomplete_from(entries, now):
             started.add(key)
         elif kind == 'PROCTITLE':
             done.add(key)
-    stale = (now - STALE_SECONDS) * 1_000_000
+    stale = -1 if now is None else (now - STALE_SECONDS) * 1_000_000
     open_events = [k for k in started - done if realtime(entries[first[k]]) > stale]
     cut = min((first[k] for k in open_events), default=len(entries))
     while True:
@@ -340,7 +341,11 @@ def read_entries(cursor, since, now):
     limit = MAX_ENTRIES
     while True:
         entries, more = read_journal(cursor, since, now, limit)
-        cut = incomplete_from(entries, now)
+        # A capped read may end inside an event, so the stale rule waits until
+        # a read reaches the edge, or an event that never completes would
+        # otherwise make the reads grow without end.
+        give_up = not more or limit >= MAX_ENTRIES * 64
+        cut = incomplete_from(entries, now if give_up else None)
         if cut > 0 or not entries:
             return entries[:cut], more
         if not more:
@@ -373,12 +378,17 @@ def read_journal(cursor, since, now, limit):
     return entries, more
 
 
-def journal_gap(cursor):
-    """True when journald already deleted entries after the cursor (its size
-    cap), so the bucket misses them. A cursor's t= field is its realtime."""
-    stamp = dict(part.partition('=')[::2] for part in cursor.split(';')).get('t')
-    if not stamp:
-        return False
+def journal_gap(cursor=None, since=None):
+    """True when journald already deleted entries after the cursor, or after
+    the first run's start while no upload has succeeded yet (its size cap),
+    so the bucket misses them. A cursor's t= field is its realtime."""
+    if cursor:
+        stamp = dict(part.partition('=')[::2] for part in cursor.split(';')).get('t')
+        if not stamp:
+            return False
+        after = int(stamp, 16)
+    else:
+        after = since * 1_000_000
     proc = subprocess.Popen(['journalctl', '--output=json', '--no-pager', '--quiet'],
                             stdout=subprocess.PIPE, text=True)
     try:
@@ -387,7 +397,7 @@ def journal_gap(cursor):
         proc.kill()
         proc.stdout.close()
         proc.wait()
-    return bool(oldest) and int(json.loads(oldest)['__REALTIME_TIMESTAMP']) > int(stamp, 16)
+    return bool(oldest) and int(json.loads(oldest)['__REALTIME_TIMESTAMP']) > after
 
 
 def read_credentials(path):
@@ -462,9 +472,13 @@ def main(argv=None):
     # The first run's start is fixed once, so retries while the store is
     # unreachable do not let the oldest entries slide out of the window.
     since_file = args.state / 'since'
-    if not cursor_file.exists() and not since_file.exists():
+    if cursor_file.exists():
+        gap = journal_gap(cursor=cursor_file.read_text().strip())
+    elif since_file.exists():  # a retry: nothing shipped since the first run
+        gap = journal_gap(since=int(since_file.read_text().strip()))
+    else:
         save(since_file, str(int(time.time()) - args.first_run_since))
-    gap = cursor_file.exists() and journal_gap(cursor_file.read_text().strip())
+        gap = False
     if gap:
         print('<3>journald deleted entries after the cursor before they were shipped; '
               'the bucket has a gap (runbooks/admin-access-log.md)', file=sys.stderr)

@@ -162,12 +162,17 @@ class EventsTest(unittest.TestCase):
 class FakeJournal:
     """journalctl double: serves the given entries after the cursor."""
 
-    def __init__(self, entries):
+    def __init__(self, entries, oldest='0'):
         self.entries = entries
+        self.oldest = oldest
         self.calls = []
 
     def __call__(self, args, stdout=None, text=None):
         self.calls.append(args)
+        if not any(a.startswith('--until=') for a in args):
+            lines = [json.dumps({'__REALTIME_TIMESTAMP': self.oldest}) + '\n']  # gap check
+            return type('P', (), {'stdout': io.StringIO(''.join(lines)), 'kill': lambda s: None,
+                                  'wait': lambda s: 0})()
         after = next((a.split('=', 1)[1] for a in args if a.startswith('--after-cursor=')), None)
         start = 0 if after is None else [e['__CURSOR'] for e in self.entries].index(after) + 1
         lines = [json.dumps(e) + '\n' for e in self.entries[start:]]
@@ -246,9 +251,9 @@ class MainTest(unittest.TestCase):
         a, b = exec_records('1'), exec_records('2')
         # A starts, B starts, A finishes, B is still open.
         entries = [a[0], b[0], a[1], a[2], a[3], b[1]]
-        self.assertEqual(ship.incomplete_from(entries, now), 0)
+        self.assertEqual(ship.incomplete_from(entries), 0)
         self.assertEqual(ship.incomplete_from([syslog('sshd', 'x')] + entries, now), 1)
-        self.assertEqual(ship.incomplete_from(a + b, now), 8)
+        self.assertEqual(ship.incomplete_from(a + b), 8)
         self.assertEqual(ship.incomplete_from(entries, now + ship.STALE_SECONDS + 1), 6)
 
     def test_first_run_start_survives_failed_uploads(self):
@@ -261,6 +266,16 @@ class MainTest(unittest.TestCase):
             self.run_main(d, journal, ['200'])
         since = [a for call in journal.calls for a in call if a.startswith('--since=')]
         self.assertEqual(since, ['--since=@913600', '--since=@913600'])
+
+    def test_gap_before_the_first_upload_fails_the_run(self):
+        journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5')])
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                self.run_main(d, journal, ['500'])
+            journal.oldest = str(int(T) + 1)  # journald deleted everything up to now
+            with self.assertRaises(SystemExit) as failed:
+                self.run_main(d, journal, ['200'])
+            self.assertEqual(failed.exception.code, 1)
 
     def test_open_event_at_the_settle_edge_waits(self):
         a = exec_records('5')
@@ -290,6 +305,14 @@ class MainTest(unittest.TestCase):
         shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
         self.assertEqual([e['detail']['argv'] for e in shipped], [['ls', '-la']] * 2)
 
+    def test_capped_backlog_older_than_the_stale_limit(self):
+        journal = FakeJournal([r for i in range(4) for r in exec_records(str(200 + i))])
+        self.now += 3600
+        with tempfile.TemporaryDirectory() as d, patch.object(ship, 'MAX_ENTRIES', 6):
+            puts = self.run_main(d, journal, ['200'] * 4)
+        shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
+        self.assertEqual([e['detail']['argv'] for e in shipped], [['ls', '-la']] * 4)
+
     def test_cap_inside_a_burst_of_commands(self):
         # A batch that starts with audit records and ends mid-event.
         journal = FakeJournal([r for i in range(4) for r in exec_records(str(100 + i))])
@@ -303,8 +326,10 @@ class MainTest(unittest.TestCase):
             oldest = io.StringIO(json.dumps({'__REALTIME_TIMESTAMP': str(0x200)}) + '\n')
             return type('P', (), {'stdout': oldest, 'kill': lambda s: None, 'wait': lambda s: 0})()
         with patch.object(ship.subprocess, 'Popen', side_effect=lambda *a, **k: proc()):
-            self.assertTrue(ship.journal_gap('s=a;i=1;b=c;m=1;t=1ff;x=0'))
-            self.assertFalse(ship.journal_gap('s=a;i=1;b=c;m=1;t=200;x=0'))
+            self.assertTrue(ship.journal_gap(cursor='s=a;i=1;b=c;m=1;t=1ff;x=0'))
+            self.assertFalse(ship.journal_gap(cursor='s=a;i=1;b=c;m=1;t=200;x=0'))
+            self.assertFalse(ship.journal_gap(since=1))
+            self.assertTrue(ship.journal_gap(since=0))
 
     def test_curl_error_after_200_is_a_failed_upload(self):
         done = subprocess.CompletedProcess([], 18, stdout='200', stderr='')
