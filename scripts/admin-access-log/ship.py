@@ -55,6 +55,8 @@ KEEP_FIELDS = ('_TRANSPORT', 'SYSLOG_IDENTIFIER', 'MESSAGE', '_UID', '_BOOT_ID',
 MAX_BATCH_BYTES = 8 * 1024 * 1024
 # An audit event still missing records after this long has lost them.
 STALE_SECONDS = 60
+# An idle host still uploads an empty object this often.
+HEARTBEAT_SECONDS = 900
 MAX_BATCHES = 50
 # One command's argv is cut at this many characters in total.
 MAX_ARGV_CHARS = 16384
@@ -146,7 +148,7 @@ def unquote(value):
 
 def execve_argv(records):
     """(argv, truncated, incomplete) from the EXECVE record(s). Long arguments
-    come in chunks a<n>[<k>] with their byte length in a<n>_len; a missing
+    come in chunks a<n>[<k>] with their encoded length in a<n>_len; a missing
     argument or chunk marks the argv incomplete instead of shortening it."""
     fields = {}
     for record in records:
@@ -163,8 +165,11 @@ def execve_argv(records):
             k += 1
         # Each chunk is quoted or hex on its own; join the bytes, then decode.
         data = b''.join(map(raw_bytes, chunks))
+        # a<n>_len counts the encoded characters (hex digits, or the text
+        # inside the quotes), all chunks together.
+        encoded = sum(len(c) - 2 if c.startswith('"') else len(c) for c in chunks)
         length = fields.get(f'a{i}_len', '')
-        if not chunks or not length.isdigit() or len(data) != int(length):
+        if not chunks or not length.isdigit() or encoded != int(length):
             incomplete = True
         argv.append(data.decode('utf-8', 'replace'))
     total, cut = 0, []
@@ -473,6 +478,14 @@ def put(args, credentials, key, body):
     return result.stdout.strip()
 
 
+def upload(args, credentials, body, now, what):
+    """PUT one object or exit with the cursor kept; marks the last upload."""
+    status = put(args, credentials, object_key(args.host, body, now), body)
+    if status != '200':
+        raise SystemExit(f'Upload of {what} answered {status or "no response"}; cursor kept')
+    save(args.state / 'last-upload', str(int(now)))
+
+
 def save(path, text):
     tmp = path.with_name(path.name + '.tmp')
     with open(tmp, 'w') as f:
@@ -525,14 +538,17 @@ def main(argv=None):
         if batch:
             body = b''.join(json.dumps(e, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
                             for e in batch)
-            key = object_key(args.host, body, now)
-            status = put(args, credentials, key, body)
-            if status != '200':
-                raise SystemExit(f'Upload of {len(batch)} events answered {status or "no response"}; cursor kept')
+            upload(args, credentials, body, now, f'{len(batch)} events')
             shipped += len(batch)
         save(cursor_file, field(entries[-1], '__CURSOR'))
         if not more:
             break
+    # An empty object at least every HEARTBEAT_SECONDS tells an idle host
+    # from a stopped shipper: a gap in the objects then means no runs.
+    beat = args.state / 'last-upload'
+    now = time.time()
+    if not beat.exists() or now - int(beat.read_text().strip() or 0) >= HEARTBEAT_SECONDS:
+        upload(args, credentials, b'', now, 'heartbeat')
     print(f'shipped {shipped} events')
     if gap:
         raise SystemExit(1)

@@ -65,7 +65,8 @@ file system, at most 4 GiB) can delete earlier, and the Docker containers log
 into the same journal. An outage of the shipper or IONOS is therefore bridged
 for days, not reliably for months. If journald deleted entries the shipper
 had not yet shipped, the next run logs an error and its unit ends failed (the
-gap stays visible in the bucket as missing objects).
+gap stays visible in the bucket: no object between the last one before and
+the first one after).
 
 After the switch, check once that audit records reach the journal unthrottled:
 `auditctl -s` shows `lost 0`, and a burst such as
@@ -250,6 +251,8 @@ lines are matched by wording, not by a documented format.
 - An event whose audit records are still incomplete waits for the next run;
   after 60 seconds it ships with what arrived (`argv: null` if EXECVE is
   missing).
+- An empty object (zero events) is the heartbeat: uploaded when nothing
+  else was uploaded for 15 minutes.
 - Backlog after an outage: each run ships up to 50 objects of at most 5,000
   journal entries and continues next minute; the cursor never skips.
 - First run on a new host ships the last 24 hours (`firstRunSince`). That
@@ -266,8 +269,11 @@ lines are matched by wording, not by a documented format.
   `docker exec …` command itself; the container processes have no login uid.
 - A root admin can stop the timer or delete the audit rules. The command
   that does so is recorded like any other, but it reaches the bucket only if
-  the shipper runs once more; a gap in the per-minute objects is then the
-  trace. A failing shipper does not alert anyone yet (follow-up below).
+  the shipper runs once more. The trace is then a gap in the objects: an
+  idle host still uploads an empty heartbeat object at least every
+  15 minutes, so more than 15 minutes without any object under
+  `host/<hostname>/` means the shipper did not run or could not upload. A
+  failing shipper does not alert anyone yet (follow-up below).
 - auditd's rules are not locked (`-e 2`): a lock would make every
   `nixos-rebuild switch` that touches the rules fail until a reboot.
 

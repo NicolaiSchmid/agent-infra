@@ -59,17 +59,18 @@ class EventsTest(unittest.TestCase):
 
     def test_hex_and_chunked_arguments(self):
         # "a b" is hex because of the space; a long argument comes in chunks.
-        argv = ('argc=4 a0="echo" a1=612062 a2_len=6 a2[0]=616263 a2[1]=646566 '
-                'a3_len=8 a3[0]="abc" a3[1]=20C3 a3[2]=A4')
+        argv = ('argc=4 a0="echo" a1=612062 a2_len=6 a2[0]="abc" a2[1]="def" '
+                'a3_len=12 a3[0]=616263 a3[1]=20C3A4')
         e = self.one(exec_records('78', argv=argv))
         self.assertEqual(e['detail']['argv'], ['echo', 'a b', 'abcdef', 'abc \u00e4'])
+        self.assertNotIn('argv_incomplete', e['detail'])
 
     def test_missing_argument_chunk_marks_argv_incomplete(self):
-        argv = 'argc=3 a0="echo" a2="x" a1_len=6 a1[0]=616263'
+        argv = 'argc=3 a0="echo" a2="x" a1_len=12 a1[0]=616263'
         e = self.one(exec_records('82', argv=argv))
         self.assertEqual(e['detail']['argv'], ['echo', 'abc', 'x'])
         self.assertTrue(e['detail']['argv_incomplete'])
-        e = self.one(exec_records('83', argv='argc=2 a0="echo" a1_len=3 a1[0]=616263'))
+        e = self.one(exec_records('83', argv='argc=2 a0="echo" a1_len=6 a1[0]=616263'))
         self.assertNotIn('argv_incomplete', e['detail'])
 
     def test_long_argv_is_cut(self):
@@ -198,13 +199,30 @@ class FakeJournal:
 
 class MainTest(unittest.TestCase):
     now = int(T) / 1e6 + 10
+
+    def setUp(self):
+        self.beats = []
+
+    def test_heartbeat_when_idle(self):
+        journal = FakeJournal([])
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_main(d, journal, []), [])
+            self.run_main(d, journal, [])
+            self.now += ship.HEARTBEAT_SECONDS
+            self.run_main(d, journal, [])
+            self.assertEqual(len(self.beats), 2)
+            self.assertTrue(self.beats[0].endswith(ship.hashlib.sha256(b'').hexdigest()[:16] + '.ndjson'))
     def run_main(self, d, journal, statuses):
         creds = Path(d) / 'creds'
         creds.write_text('AWS_ACCESS_KEY_ID=AKID\nAWS_SECRET_ACCESS_KEY=s3cr/et+\n')
         puts = []
 
         def fake_run(args, input=None, capture_output=None, text=None):
-            puts.append((args, input, Path(args[args.index('--upload-file') + 1]).read_bytes()))
+            body = Path(args[args.index('--upload-file') + 1]).read_bytes()
+            if not body:  # heartbeat
+                self.beats.append(args[-1])
+                return subprocess.CompletedProcess(args, 0, stdout='200', stderr='')
+            puts.append((args, input, body))
             return subprocess.CompletedProcess(args, 0, stdout=statuses.pop(0), stderr='')
         with patch.object(ship.subprocess, 'Popen', journal), patch.object(ship.subprocess, 'run', fake_run), \
                 patch.object(ship.time, 'time', side_effect=lambda: self.now):
