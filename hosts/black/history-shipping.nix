@@ -467,8 +467,11 @@ in {
       history-backup-garage = {
         description = "Garage bucket, quota and key for the history host's backups";
         wantedBy = ["multi-user.target"];
-        after = ["garage.service"];
+        # convex-provision assigns Garage's layout on a fresh black; buckets
+        # need it.
+        after = ["garage.service" "convex-provision.service"];
         requires = ["garage.service"];
+        wants = ["convex-provision.service"];
         path = [config.virtualisation.docker.package pkgs.gawk pkgs.coreutils];
         serviceConfig = {
           Type = "oneshot";

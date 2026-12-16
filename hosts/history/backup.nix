@@ -70,7 +70,25 @@
           curl -fsS -X POST "${vlUrl}/internal/partition/snapshot/delete?path=$s" >/dev/null || true
         done
       }
-      trap release EXIT
+      # What the bucket holds, as the quota counts it: packs, indexes and
+      # unused space in packs alike (restic's own stats count only what
+      # snapshots reference).
+      record_size() {
+        size=$(
+          set -a
+          # shellcheck source=/dev/null
+          . ${ports.backupEnv}
+          set +a
+          RCLONE_CONFIG=/dev/null RCLONE_S3_PROVIDER=Other RCLONE_S3_ENV_AUTH=true \
+            RCLONE_S3_ENDPOINT=http://${ports.backup.blackHost}:${toString ports.backup.garageProxyPort} \
+            RCLONE_S3_REGION=${ports.backup.region} RCLONE_S3_FORCE_PATH_STYLE=true \
+            rclone size --json :s3:${ports.backup.bucket} | jq -er '.bytes'
+        )
+        ${stamp "history_backup_repository_bytes" "$size"}
+      }
+      # The size also after a failed run: a run over the quota is when it
+      # matters most.
+      trap 'release; record_size || true' EXIT
 
       # The repository must exist (restic init is an install step): a
       # missing or unreachable one fails here, before any snapshot.
@@ -123,20 +141,6 @@
       history-restic forget --host history --tag complete --keep-daily 14 --keep-weekly 8 --prune
       if [ "$(date -u +%u)" = 7 ]; then history-restic check; fi
 
-      # What the bucket holds, as the quota counts it: packs, indexes and
-      # unused space in packs alike (restic's own stats count only what
-      # snapshots reference).
-      size=$(
-        set -a
-        # shellcheck source=/dev/null
-        . ${ports.backupEnv}
-        set +a
-        RCLONE_CONFIG=/dev/null RCLONE_S3_PROVIDER=Other RCLONE_S3_ENV_AUTH=true \
-          RCLONE_S3_ENDPOINT=http://${ports.backup.blackHost}:${toString ports.backup.garageProxyPort} \
-          RCLONE_S3_REGION=${ports.backup.region} RCLONE_S3_FORCE_PATH_STYLE=true \
-          rclone size --json :s3:${ports.backup.bucket} | jq -er '.bytes'
-      )
-      ${stamp "history_backup_repository_bytes" "$size"}
       now=$(date +%s)
       ${stamp ''history_backup_last_success_timestamp_seconds{store=\"victoriametrics\"}'' "$now"}
       ${stamp ''history_backup_last_success_timestamp_seconds{store=\"victorialogs\"}'' "$now"}
