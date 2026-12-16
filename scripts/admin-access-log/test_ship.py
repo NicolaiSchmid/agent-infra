@@ -100,11 +100,13 @@ class EventsTest(unittest.TestCase):
             syslog('sshd', 'Failed password for invalid user oracle from 198.51.100.7 port 4024 ssh2'),
             syslog('sshd', 'Connection closed by invalid user admin 198.51.100.7 port 4022 [preauth]'),
             syslog('sshd', 'Received disconnect from 198.51.100.7 port 4022:11: Bye Bye [preauth]'),
+            syslog('sshd', 'Invalid user test user from 198.51.100.7 port 4025'),
         ], 'black')
         self.assertEqual([(e['kind'], e['actor'], e['detail']['reason']) for e in out], [
             ('ssh_login_failed', 'admin', 'invalid_user'),
             ('ssh_login_failed', 'root', 'no_accepted_key'),
             ('ssh_login_failed', 'oracle', 'invalid_user'),
+            ('ssh_login_failed', 'test user', 'invalid_user'),
         ])
 
     def test_lines_not_from_root_are_ignored(self):
@@ -145,13 +147,15 @@ class EventsTest(unittest.TestCase):
             syslog('sudo', 'mallory : user NOT in sudoers ; TTY=pts/1 ; PWD=/tmp ; USER=root ; COMMAND=/bin/sh'),
             syslog('sudo', 'pam_unix(sudo:session): session opened for user root(uid=0) by nicolai(uid=1000)'),
             syslog('su', 'pam_unix(su:session): session opened for user root(uid=0) by nicolai(uid=1000)'),
+            syslog('sudo', 'nicolai : (command continued) --long-flag value'),
         ], 'black')
         self.assertEqual(out[0]['detail'], {'tool': 'sudo', 'command': '/run/wrappers/bin/ls -la /root',
                                             'tty': 'pts/0', 'cwd': '/home/nicolai', 'target_user': 'root'})
         self.assertEqual(out[1]['detail']['denied'], 'user NOT in sudoers')
         self.assertEqual((out[2]['kind'], out[2]['actor'], out[2]['detail']),
                          ('sudo', 'nicolai', {'tool': 'su', 'target_user': 'root'}))
-        self.assertEqual(len(out), 3)
+        self.assertEqual(out[3]['detail'], {'tool': 'sudo', 'command_continued': '--long-flag value'})
+        self.assertEqual(len(out), 4)
 
     def test_system_switch(self):
         top = '/nix/store/rs1v-nixos-system-black-26.05.20260707.0ad6f47'

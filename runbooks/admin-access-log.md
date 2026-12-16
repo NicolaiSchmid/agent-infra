@@ -94,7 +94,7 @@ One JSON object per line:
 |---|---|---|---|
 | `ssh_login` | sshd `Accepted …`, tailscaled `audit: SSH login: …` | target user | `via` (`sshd`/`tailscale`), `from`, sshd: `method`, `port`, `key_type`, `key_fingerprint`; Tailscale: `tailnet_user`, `node`, `uid` |
 | `ssh_login_failed` | sshd `Invalid user`, `Failed <method>`, `Connection closed by authenticating user … [preauth]`; tailscaled refusal lines (best effort, no fixed format) | attempted user | `via`, `reason` (`invalid_user`, `failed_<method>`, `no_accepted_key`, `refused`), `from`, `port`; Tailscale: `message` |
-| `sudo` | sudo `COMMAND=` lines, su session opens | invoking user | `tool` (`sudo`/`su`), `target_user`, sudo: `command`, `tty`, `cwd`, `denied` when refused |
+| `sudo` | sudo `COMMAND=` lines and their `(command continued)` lines, su session opens | invoking user | `tool` (`sudo`/`su`), `target_user`, sudo: `command`, `tty`, `cwd`, `denied` when refused, `command_continued` for the rest of a long line |
 | `root_command` | audit `SYSCALL`+`EXECVE`+`CWD` with key `admin_exec`; tailscaled `starting … command` with `--uid=0` | login user (`auid`); Tailscale: tailnet user | `argv` (cut at 16,384 characters, then `argv_truncated`; `argv_incomplete` or `syscall_missing` when audit records were lost), `exe`, `cwd`, `success`, ids, `session`, `tty`; Tailscale: `via`, `session`, `command` |
 | `system_switch` | `nixos` lines of switch-to-configuration | `root` | `phase` (`started`/`finished`, `message` for other lines), `toplevel`, `action` (`switch`, `boot`, `test`) |
 
@@ -281,8 +281,10 @@ lines are matched by wording, not by a documented format.
   switch (step 3), or raise `firstRunSince` for that host until it ran.
 - Reset is never needed; deleting `cursor`, `since` and `scanned` there re-ships
   the last 24 hours as new objects (duplicates, never loss).
-- Extracts for a client or an auditor: read key, `aws s3 sync` of the
-  prefix, `jq` filter on each event's `at`. The day in the object key is the
+- Extracts for a client or an auditor: read key, list every version
+  (`aws s3api list-object-versions --prefix host/<hostname>/`), fetch each
+  by `--version-id` (a plain `aws s3 sync` sees current versions only), then
+  `jq` filter on each event's `at`. The day in the object key is the
   upload day, not the event day: take the day after the range too, and after
   an outage every day up to its recovery. The read key never goes onto a
   server.

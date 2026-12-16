@@ -67,9 +67,12 @@ KV = re.compile(r'([A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?)=("[^"]*"|\S*)')
 SSH_ACCEPTED = re.compile(
     r'Accepted (?P<method>\S+) for (?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+) [^\s:]+'
     r'(?:: (?P<key_type>\S+) (?P<fingerprint>\S+))?')
+# Attempted user names are attacker text and may hold spaces; the address
+# and port at the end anchor them.
 SSH_FAILED = re.compile(
-    r'Failed (?P<method>\S+) for (?P<invalid>invalid user )?(?P<user>\S*) from (?P<ip>\S+) port (?P<port>\d+)')
-SSH_INVALID = re.compile(r'Invalid user (?P<user>\S*) from (?P<ip>\S+) port (?P<port>\d+)')
+    r'Failed (?P<method>\S+) for (?P<invalid>invalid user )?(?P<user>.*?) from (?P<ip>\S+) port (?P<port>\d+)'
+    r'(?: \S+)?$')
+SSH_INVALID = re.compile(r'Invalid user (?P<user>.*?) from (?P<ip>\S+) port (?P<port>\d+)$')
 SSH_PREAUTH = re.compile(
     r'Connection (?:closed|reset) by authenticating user (?P<user>\S+) (?P<ip>\S+) port (?P<port>\d+) \[preauth\]')
 TAILSCALE_LOGIN = re.compile(
@@ -283,6 +286,9 @@ def syslog_event(entry):
 def sudo_event(message):
     """`user : [problem ; ]TTY=.. ; PWD=.. ; USER=.. ; COMMAND=..` as a sudo event."""
     user, sep, rest = message.partition(' : ')
+    if sep and rest.startswith('(command continued) '):
+        # sudo splits a long line; the rest of the command follows here.
+        return 'sudo', user.strip(), {'tool': 'sudo', 'command_continued': rest[len('(command continued) '):]}
     if not sep or 'COMMAND=' not in rest:
         return None  # pam_unix session lines and the like; the COMMAND line covers them
     head, _, command = rest.partition('COMMAND=')
