@@ -10,7 +10,7 @@ _: let
   ports = import ./ports.nix;
 in {
   # The data disk (one ext4 partition labelled history-data, formatted once
-  # at installation, never by disko; disko.nix). Growing it: an Azure resize,
+  # at installation, never by disko; disko.nix). Growing it: an IONOS resize,
   # `growpart`, an online `resize2fs` (runbooks/history-host.md).
   fileSystems."/var/lib/private" = {
     device = "/dev/disk/by-label/history-data";

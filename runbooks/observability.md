@@ -1,7 +1,7 @@
 # Observability: querying black's history
 
 Every metric black's collector exposes and every log line black writes are
-kept, for good, on the history host on Azure (`hosts/history`; setup and
+kept, for good, on the history host on IONOS Cloud (`hosts/history`; setup and
 recovery in `runbooks/history-host.md`). Agents query it over the tailnet,
 from Atlas or the Mac:
 
@@ -20,7 +20,7 @@ The status pager keeps scraping `https://metrics.modusservice.com/metrics`
 for alerts (`runbooks/black-metrics.md`); that endpoint has metrics only,
 never logs. Logs can contain client content: raw error objects and function
 log lines echo what a function received. They stay on black and the history
-host (Microsoft, a § 203 provider) and never go to Cloudflare or any other
+host (IONOS Cloud, a § 203 provider) and never go to Cloudflare or any other
 service; do not paste them into tickets, PRs or chats outside MODUS.
 
 ## How data gets there
@@ -176,10 +176,10 @@ is 0 when the collector cannot read a shipper.
 Azure Monitor metrics of the Azure OpenAI deployments (requests, latency,
 tokens, throttling) are not collected yet. They belong on the history host,
 not on black: an exporter there (for example
-`webdevops/azure-metrics-exporter`) authenticated as the VM's managed
-identity with Monitoring Reader on the AI account (june repository,
-`infra/cloud/llm/azure`), scraped by a small vmagent on the history host
-that writes to its local VictoriaMetrics with `deployment="azure-openai"`.
-That is one new module, `hosts/history/azure-monitor.nix`, imported from
-`hosts/history/configuration.nix`, plus the role assignment in the june
-repository's `infra/cloud/observability/azure`. Nothing on black changes.
+`webdevops/azure-metrics-exporter`) with a read-only Azure identity
+(Monitoring Reader on the AI account, june repository
+`infra/cloud/llm/azure`; its credential on the data disk like the backup
+key), scraped by a small vmagent on the history host that writes to its
+local VictoriaMetrics with `deployment="azure-openai"`. That is one new
+module, `hosts/history/azure-monitor.nix`, imported from
+`hosts/history/configuration.nix`. Nothing on black changes.

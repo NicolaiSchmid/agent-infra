@@ -1,5 +1,5 @@
 # Ships everything black's metrics endpoint exposes, and black's logs, to the
-# history host on Azure (hosts/history; runbooks/observability.md). Both run
+# history host on IONOS Cloud (hosts/history; runbooks/observability.md). Both run
 # in metrics.slice (metrics.nix) with hard limits of their own, and buffer on
 # disk, bounded, while the history host is unreachable: black's disk is the
 # one thing they must not fill.

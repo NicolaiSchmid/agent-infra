@@ -1,58 +1,54 @@
-# History host (Azure)
+# History host (IONOS Cloud)
 
 `history` keeps black's metrics (VictoriaMetrics) and logs (VictoriaLogs)
 indefinitely, for agents to query over the tailnet
-(`runbooks/observability.md`). Decided by Nicolai Schmid on 2026-12-15: full
-history of all metrics and logs, on a rented Azure VM, not on black, read
-only by agents.
+(`runbooks/observability.md`). Decided by Nicolai Schmid: full history of
+all metrics and logs, not on black, read only by agents (2026-12-15), on an
+IONOS Cloud Cube (2026-12-16): IONOS Cloud GmbH is already a subprocessor
+and bound to § 203 StGB for its IaaS products.
 
 | Part | Where |
 |---|---|
-| Azure resources (VM, disks, network, backup storage) | june repository, `infra/cloud/observability/azure` (OpenTofu) |
+| IONOS resources (Cube, data volume, network, backup bucket and writer) | june repository, `infra/cloud/observability/ionos` (OpenTofu; apply steps in its `docs/infrastructure/observability-history-host.md`) |
 | NixOS | `hosts/history/` here, installed with nixos-anywhere like black |
 | Shipping from black | `hosts/black/history-shipping.nix` |
-| Ports, tailnet name, backup account | `hosts/history/ports.nix` |
+| Ports, tailnet name, OS disk, backup target | `hosts/history/ports.nix` |
 
 ## Size and cost
 
-Standard_B2als_v2 (2 vCPU burstable, 4 GiB, no temporary disk) in
-`germanywestcentral`. List prices on 2026-12-15 (Azure retail prices API,
-USD, pay as you go):
+Basic Cube S (2 vCPU, 4 GB, 120 GB NVMe for the OS) in `de/txl` (Berlin),
+with the history on a separate 128 GB Balanced block storage volume. IONOS
+Cloud GmbH price list v2026-12-01, net per 30 days:
 
-| Item | Per month |
+| Item | Per 30 days |
 |---|---|
-| VM Standard_B2als_v2 (USD 0.0432/h) | 31.54 |
-| OS disk, Standard SSD E4, 32 GiB | 2.40 |
-| Data disk, Standard SSD E10, 128 GiB | 9.60 |
-| Disk transactions (USD 0.002 per 10,000, est. 10 to 30 IOPS) | 5 to 16 |
-| Static public IPv4 (USD 0.005/h) | 3.65 |
-| Blob backups, hot LRS (latest plus 8 weekly copies) | under 1, about 3 after a year |
-| **Total** | **about 53 to 63** |
+| Basic Cube S (0.013 EUR/h) | 9.36 EUR |
+| Data volume, Balanced, 128 GB (0.07 EUR/GB) | 8.96 EUR |
+| Public IPv4 | the Cube's DHCP address, none reserved (a reserved one is 5.00 EUR) |
+| Object Storage backups (0.007 EUR/GB) | under 0.50 EUR at first, about 3 EUR after a year |
+| Traffic (to the bucket in the same site: local; outbound up to 2 TB free) | 0 |
+| **Total** | **about 19 EUR, about 21 EUR after a year** |
 
-A one-year reserved instance takes the VM to roughly USD 20. Why this size:
-VictoriaMetrics needs about 1 KB of memory per active series and
-VictoriaLogs little, so 30,000 series and a year of logs fit in under 1 GiB;
-the rest is headroom for agents' year-long range queries. The 1 GiB
-B2ats_v2 (USD 7.88) would run out of memory on those. Sweden Central is about
-10 % cheaper; the default stays in Germany for § 203 clients and can be
-changed with the stack's `location` variable before the first apply.
+Why this size: VictoriaMetrics needs about 1 KB of memory per active series
+and VictoriaLogs little, so 30,000 series and a year of logs fit in under
+1 GB; the rest is headroom for agents' year-long range queries. Cube XS
+(2 GB) is too tight for those; Basic Cube M (4 vCPU, 8 GB, 17.28 EUR) is the
+next step. A Cube's template is fixed once created: a larger one is a new
+Cube that takes over the data volume ("Replace the Cube"). Disk growth: about
+60 GB of metrics and 10 to 20 GB of logs a year, so 128 GB lasts more than a
+year. Grow it before 80 % ("Grow the data disk").
 
-Disk growth, from the expected series count (`runbooks/black-metrics.md`)
-at about 1 byte per sample after compression: 2,000 samples per second,
-about 170 MB a day, 60 GB a year; logs add an estimated 20 to 50 MB a day.
-128 GiB lasts about a year. Grow it before 80 % (below).
+Disks are not encrypted inside the VM: IONOS encrypts its NVMe and block
+storage at rest, and its § 203 commitment is the legal basis.
 
 ## Install
 
 Nicolai's steps, in order. Nothing here has been applied.
 
-1. **Azure resources.** In the june repository, `nix develop ./infra#cloud`,
-   then in a private copy of `infra/cloud/observability/azure` (its
-   `docs/infrastructure/observability-history-host.md` has the commands):
-   register the providers, fill `terraform.tfvars` from the example with
-   the admin key and the egress address of the installing machine
-   (`curl -s ifconfig.me` on Atlas), `tofu init`, `tofu plan`, `tofu apply`.
-   Note the `public_ip` output.
+1. **IONOS resources.** Apply the june repository's
+   `infra/cloud/observability/ionos` (its `docs/infrastructure/observability-history-host.md`,
+   "Apply"). Note the `public_ip` output. The Cube boots Ubuntu with the
+   admin key for the user `root`.
 2. **Tailnet policy.** In the Tailscale admin console, add the tag and the
    rules (fill in the tailnet addresses):
 
@@ -79,63 +75,85 @@ Nicolai's steps, in order. Nothing here has been applied.
    every device until that rule is narrowed. The host itself needs no
    outgoing tailnet access.
 3. **Auth key.** Create a one-off, pre-authorized auth key with the tag
-   `tag:history` (Settings → Keys).
-4. **Disks.** In the Ubuntu install image (Azure's udev rules name the
-   disks there), check that the OS disk `/dev/disk/azure/root` resolves to
-   the same device as the VMBus path in `hosts/history/disko.nix`
-   (controller `f8b3781a…`, lun 0), and that the data disk is
-   `/dev/disk/azure/scsi1/lun0`. Then format the data disk, once,
-   and only if it is empty (the script stops on anything else):
+   `tag:history` (Settings → Keys). It goes onto the host's disk at
+   install, never into a file of the repository or the shell history.
+4. **Disks.** In the Ubuntu image, the 120 GB NVMe volume is the OS disk and
+   the 128 GB volume the history's. Check that the OS disk is
+   `osDisk` in `hosts/history/ports.nix` (`/dev/vda` by default); if not,
+   change `osDisk` in a commit and install that revision:
 
    ```sh
-   ssh install@<public_ip> 'readlink -f /dev/disk/azure/root /dev/disk/by-path/acpi-VMBUS:00-vmbus-f8b3781a1e824818a1c363d806ec15bb-lun-0; ls -l /dev/disk/azure/scsi1/; lsblk -f'
-   ssh install@<public_ip> 'set -eu
-     d=/dev/disk/azure/scsi1/lun0
+   ssh root@<public_ip> 'lsblk -dno NAME,SIZE,TYPE; findmnt -no SOURCE /'
+   ```
+
+5. **Format the history volume**, once, and only if it is empty (the script
+   stops on anything else; on a replacement Cube it finds `history-data`
+   and stops, which is right: skip this step then):
+
+   ```sh
+   ssh root@<public_ip> 'set -eu
+     os=/dev/vda                     # osDisk from ports.nix
+     d=/dev/vdb                      # the 128 GB volume from step 4
+     [ "$d" != "$os" ] || { echo "data volume is the OS disk: stop"; exit 1; }
      # blkid -p exits 2 when it finds nothing: anything else (a file system,
      # a partition table, a read error) stops here.
-     rc=0; sudo blkid -p "$d" >/dev/null 2>&1 || rc=$?
-     [ "$rc" -eq 2 ] || { echo "data disk not empty or unreadable (blkid $rc): stop"; exit 1; }
-     [ "$(lsblk -nro NAME "$d" | wc -l)" -eq 1 ] || { echo "data disk has partitions: stop"; exit 1; }
-     sudo parted -s "$d" mklabel gpt mkpart history-data ext4 0% 100%
-     sudo udevadm settle
-     sudo mkfs.ext4 -L history-data "${d}-part1"'
+     rc=0; blkid -p "$d" >/dev/null 2>&1 || rc=$?
+     [ "$rc" -eq 2 ] || { echo "data volume not empty or unreadable (blkid $rc): stop"; exit 1; }
+     [ "$(lsblk -nro NAME "$d" | wc -l)" -eq 1 ] || { echo "data volume has partitions: stop"; exit 1; }
+     parted -s "$d" mklabel gpt mkpart history-data ext4 0% 100%
+     udevadm settle
+     mkfs.ext4 -L history-data "${d}1"'
    ```
 
-   nixos-anywhere formats only the OS disk; the data disk is mounted by its
-   label `history-data` and never formatted by an install.
-5. **NixOS.** From Atlas, at the agent-infra revision to install:
+   Before every install, also on a replacement Cube, check that the
+   history is not on the OS disk; nixos-anywhere formats `osDisk`:
 
    ```sh
+   ssh root@<public_ip> 'os=/dev/vda; h=$(blkid -L history-data || true)
+     [ -z "$h" ] || [ "/dev/$(lsblk -no pkname "$h")" != "$os" ] || { echo "history on the OS disk: stop"; exit 1; }
+     echo ok'
+   ```
+
+6. **NixOS and the tailnet.** From Atlas, at the agent-infra revision to
+   install. The auth key goes into a private temporary directory that
+   nixos-anywhere copies onto the new system, and is read without echo:
+
+   ```sh
+   keydir=$(mktemp -d) && chmod 700 "$keydir"
+   install -d -m 700 "$keydir/var/lib/tailscale-authkey"
+   read -rs key && printf '%s' "$key" > "$keydir/var/lib/tailscale-authkey/key" && unset key
+   chmod 600 "$keydir/var/lib/tailscale-authkey/key"
    nix run github:nix-community/nixos-anywhere -- \
      --flake github:NicolaiSchmid/agent-infra/<rev>#history \
-     --target-host install@<public_ip>
+     --extra-files "$keydir" \
+     --target-host root@<public_ip>
+   rm -rf "$keydir"
    ```
 
-   The Ubuntu image's `install` user has passwordless sudo, which
-   nixos-anywhere uses. After the reboot, root logs in with the admin key
-   (`ssh -i ~/.ssh/agent/black_admin root@<public_ip>`).
-6. **Join the tailnet**, without the key appearing in shell history or the
-   process list:
+   After the reboot the host joins the tailnet as `history` with
+   `tag:history`, and its public interface accepts nothing. Then, over the
+   tailnet, remove the spent key: `ssh root@history 'rm -rf /var/lib/tailscale-authkey'`.
+   If it does not appear on the tailnet: the remote console of the Data
+   Center Designer shows the boot.
+7. **Backup key.** From the june stack's directory, straight into the host,
+   never onto the screen:
 
    ```sh
-   read -rs key && printf '%s' "$key" | ssh -i ~/.ssh/agent/black_admin root@<public_ip> \
-     'umask 077; cat > /run/ts-key; tailscale up --auth-key=file:/run/ts-key --ssh --hostname=history --advertise-tags=tag:history; rm /run/ts-key'
+   { printf 'AWS_ACCESS_KEY_ID=%s\n' "$(tofu output -raw backup_access_key)"
+     printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$(tofu output -raw backup_secret_key)"
+   } | ssh root@history 'umask 077; mkdir -p /var/lib/private/.history-backup && cat > /var/lib/private/.history-backup/s3.env'
    ```
 
-7. **Open the stores.** They start only once the data disk carries the
+8. **Open the stores.** They start only once the data volume carries the
    ready marker, so an empty or half-restored disk never takes writes or
-   overwrites a backup. On a first install (an empty disk):
+   overwrites a backup. On a first install (an empty volume):
 
    ```sh
-   ssh -i ~/.ssh/agent/black_admin root@<public_ip> \
-     'touch /var/lib/private/.history-ready && systemctl start victoriametrics victorialogs vmauth-query'
+   ssh root@history 'touch /var/lib/private/.history-ready && systemctl start victoriametrics victorialogs vmauth-query'
    ```
 
-   On a replacement VM with the existing data disk the marker is already
-   there. After a restore onto a new disk: "Restore" below.
-8. **Close SSH.** Set `install_ssh_source_cidrs = []` in the stack's
-   variables and apply again. From now on the host is reached only over the
-   tailnet (`ssh root@history`).
+   On a replacement Cube with the existing volume the marker and the backup
+   key are already there. After a restore onto a new volume: "Restore" below.
 9. **Switch black** to the same agent-infra revision, which starts the
    shippers (`runbooks/black-metrics.md`, "Deploy"):
 
@@ -144,15 +162,19 @@ Nicolai's steps, in order. Nothing here has been applied.
    ```
 
 10. **Verify** (`runbooks/observability.md`): `up` has the black series, a
-   LogsQL query for `_time:5m {source="journald"}` returns lines, and the
-   delivery counters rise.
+   LogsQL query for `_time:5m {source="journald"}` returns lines, the
+   delivery counters rise, and after the first night both backups report.
 
-**Replacing the VM** (a broken OS, a new size that needs a new VM): the data
-disk stays (the stack detaches it and protects it from destroy). Apply the
-stack with the new VM, then run steps 4 to 8, skipping the formatting in
-step 4: `blkid` shows the existing `history-data` file system, and the
-install mounts it as it is. The new VM has a new managed identity; the
-stack's role assignment follows it.
+**Replace the Cube** (a larger template, a broken OS): the data volume
+stays and moves to the new Cube. Not rehearsed; in the Data Center
+Designer: create the new Cube from the stack's settings, detach the data
+volume from the old Cube and attach it to the new one, delete the old Cube,
+then bring the june stack's state in line (`tofu state rm` and `tofu
+import` of the Cube and the volume) and check that a plan shows no changes.
+The volume is protected against destroy, so a plan never deletes it. Then
+"Install" steps 4, 6 and 10, skipping the formatting in step 5: the volume
+keeps the ready marker and the backup key, and the install mounts it as it
+is.
 
 Later changes to the host:
 
@@ -161,20 +183,21 @@ nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra/<rev>#history \
   --target-host root@history --build-host localhost
 ```
 
-Build on Atlas, not on the 4 GiB host.
+Build on Atlas, not on the 4 GB host.
 
 ## Backups
 
-Nightly, `hosts/history/backup.nix`, into the container `history-backups`
-of the storage account `modushistorybackup` (same region), as the VM's
-managed identity:
+Nightly, `hosts/history/backup.nix`, into the contract-owned bucket
+`modus-history-backups` in IONOS Cloud Object Storage `eu-central-3`
+(Berlin, the Cube's site), with a key that reaches only that bucket:
 
-| Store | When (UTC) | Where in the container |
+| Store | When (UTC) | Where in the bucket |
 |---|---|---|
 | VictoriaMetrics | 02:30 | `victoriametrics/latest` (incremental), once a week also `victoriametrics/weekly/<ISO week>` (8 kept) |
 | VictoriaLogs | 03:30 | `victorialogs/partitions/<YYYYMMDD>/<generation>`, named by `victorialogs/complete/<YYYYMMDD>`; newest first, each day partition that changed since the last good run |
 
-Deleted blobs stay recoverable for 14 days. Check:
+Overwritten and deleted objects stay recoverable for 14 days (versioning).
+Check:
 
 ```sh
 ssh root@history 'systemctl list-timers "history-backup-*"; systemctl status history-backup-victoriametrics history-backup-victorialogs --no-pager | tail -20'
@@ -188,9 +211,9 @@ not finished a backup in 30 days.
 
 ## Restore
 
-On a new or repaired host, with the stores' data directories empty. The
-managed identity of a replacement VM needs the role assignment first
-(apply the stack).
+On a new or repaired host, with the stores' data directories empty and the
+backup key in place (`/var/lib/private/.history-backup/s3.env`, "Install",
+step 7).
 
 Restore onto a disk **without** the ready marker (a new data disk, or
 remove it first with `rm /var/lib/private/.history-ready` and stop both
@@ -209,8 +232,9 @@ VictoriaMetrics (from `latest`, or a weekly copy):
 ssh root@history
 set -euo pipefail   # a failed restore must not start an empty store
 systemctl stop victoriametrics
-export AZURE_STORAGE_ACCOUNT_NAME=modushistorybackup AZURE_USE_DEFAULT_CREDENTIAL=true
-vmrestore -src=azblob://history-backups/victoriametrics/latest \
+set -a; . /var/lib/private/.history-backup/s3.env; set +a
+vmrestore -src=s3://modus-history-backups/victoriametrics/latest \
+  -customS3Endpoint=https://s3.eu-central-3.ionoscloud.com \
   -storageDataPath=/var/lib/private/victoriametrics
 chown -R root:root /var/lib/private/victoriametrics
 ```
@@ -220,16 +244,18 @@ existing one:
 
 ```bash
 set -euo pipefail
-export RCLONE_AZUREBLOB_ACCOUNT=modushistorybackup RCLONE_AZUREBLOB_ENV_AUTH=true RCLONE_CONFIG=/dev/null
+set -a; . /var/lib/private/.history-backup/s3.env; set +a
+export RCLONE_S3_PROVIDER=IONOS RCLONE_S3_ENDPOINT=https://s3.eu-central-3.ionoscloud.com \
+  RCLONE_S3_REGION=eu-central-3 RCLONE_S3_ENV_AUTH=true RCLONE_CONFIG=/dev/null
 # complete/<day> names the generation of that day to restore.
-days=$(rclone lsf :azureblob:history-backups/victorialogs/complete/)
+days=$(rclone lsf :s3:modus-history-backups/victorialogs/complete/)
 [ -n "$days" ] || { echo "no partitions in the backup"; exit 1; }
 systemctl stop victorialogs        # must succeed (stopping a stopped unit does)
 if systemctl is-active --quiet victorialogs; then echo "victorialogs still running: stop"; exit 1; fi
 for day in $days; do   # or only the days to repair
-  gen=$(rclone cat ":azureblob:history-backups/victorialogs/complete/$day")
+  gen=$(rclone cat ":s3:modus-history-backups/victorialogs/complete/$day")
   [[ "$gen" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "$day: bad generation '$gen': stop"; exit 1; }
-  rclone sync ":azureblob:history-backups/victorialogs/partitions/$day/$gen" "/var/lib/private/victorialogs/partitions/$day"
+  rclone sync ":s3:modus-history-backups/victorialogs/partitions/$day/$gen" "/var/lib/private/victorialogs/partitions/$day"
 done
 chown -R root:root /var/lib/private/victorialogs
 ```
@@ -246,15 +272,14 @@ starts again; fix the cause and run it again (rclone skips what is there).
 
 ## Grow the data disk
 
-1. Raise `data_disk_gb` in the stack and apply. Azure grows a Standard SSD
-   while it is attached.
+1. Raise `data_volume_gb` in the june stack and apply. IONOS grows a block
+   storage volume while it is attached (never shrinks it).
 2. On the host, grow the partition and the file system, online:
 
    ```sh
    ssh root@history
    part=$(readlink -f /dev/disk/by-label/history-data)
    disk=/dev/$(lsblk -no pkname "$part")
-   echo 1 > "/sys/class/block/${disk##*/}/device/rescan"
    growpart "$disk" 1
    resize2fs "$part"
    df -h /var/lib/private

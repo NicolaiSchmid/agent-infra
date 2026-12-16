@@ -142,7 +142,7 @@ network sidecar 64m, nginx 32m, `metrics.slice` 1280M hard with no swap and
 ## History
 
 Everything this endpoint serves is also shipped every 15 seconds to the
-history host on Azure and kept indefinitely, together with black's logs
+history host on IONOS Cloud and kept indefinitely, together with black's logs
 (`hosts/black/history-shipping.nix`, `runbooks/observability.md`). The
 shippers' delivery counters are part of this endpoint, so the pager can
 alert when the history stops receiving (`runbooks/observability.md`,

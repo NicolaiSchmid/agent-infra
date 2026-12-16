@@ -1,8 +1,9 @@
-# Nightly backups of both stores to Azure Blob in the same region (june
-# repository, infra/cloud/observability/azure: storage account and
-# container). Authenticated as the VM's managed identity, which holds Storage
-# Blob Data Contributor on that one container; the account accepts no shared
-# keys and only the VM's subnet, so there is no backup secret on the host.
+# Nightly backups of both stores to IONOS Cloud Object Storage in Berlin,
+# the Cube's own site (june repository, infra/cloud/observability/ionos:
+# bucket, its writer and the bucket policy). The key belongs to an IONOS
+# user that can reach this one bucket and nothing else; it lives on the data
+# disk (ports.nix, backupEnv), root only, put there at install
+# (runbooks/history-host.md, "Install").
 #
 # - VictoriaMetrics: vmbackup from an instant snapshot into
 #   victoriametrics/latest, incremental (only changed parts upload). Once
@@ -14,7 +15,8 @@
 #   victorialogs/complete/<YYYYMMDD> once whole; newest first, every
 #   partition that changed since the last good run (late logs land in old
 #   ones).
-# - Deleted blobs stay recoverable for 14 days (container soft delete).
+# - Overwritten and deleted objects stay recoverable for 14 days (bucket
+#   versioning with a lifecycle rule).
 # - Each run records its finish in VictoriaMetrics as
 #   history_backup_last_success_timestamp_seconds{store=...}.
 # Restore: runbooks/history-host.md, "Restore".
@@ -27,15 +29,16 @@
   vm = config.services.victoriametrics.package;
   vmUrl = "http://127.0.0.1:${toString ports.victoriametrics}";
   vlUrl = "http://127.0.0.1:${toString ports.victorialogs}";
-  remote = ":azureblob:${ports.backupContainer}";
+  remote = ":s3:${ports.backupBucket}";
+  vmbackupS3 = "-customS3Endpoint=${ports.s3Endpoint}";
   environment = {
-    # vmbackup: Azure's default credential chain, which on the VM is its
-    # managed identity.
-    AZURE_STORAGE_ACCOUNT_NAME = ports.storageAccount;
-    AZURE_USE_DEFAULT_CREDENTIAL = "true";
-    # rclone: the same identity (env_auth includes the managed identity).
-    RCLONE_AZUREBLOB_ACCOUNT = ports.storageAccount;
-    RCLONE_AZUREBLOB_ENV_AUTH = "true";
+    # vmbackup reads AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY from the
+    # environment file; rclone the same through env_auth.
+    AWS_REGION = ports.s3Region;
+    RCLONE_S3_PROVIDER = "IONOS";
+    RCLONE_S3_ENDPOINT = ports.s3Endpoint;
+    RCLONE_S3_REGION = ports.s3Region;
+    RCLONE_S3_ENV_AUTH = "true";
     RCLONE_CONFIG = "/dev/null";
   };
   stamp = store: ''
@@ -50,7 +53,8 @@
       vmbackup \
         -storageDataPath=/var/lib/private/victoriametrics \
         -snapshot.createURL=${vmUrl}/snapshot/create \
-        -dst=azblob://${ports.backupContainer}/victoriametrics/latest
+        ${vmbackupS3} \
+        -dst=s3://${ports.backupBucket}/victoriametrics/latest
       # One weekly copy per ISO week, made by the first good run of the week
       # (normally Sunday's; a run missed then is caught up on any later day).
       week=$(date +%G-W%V)
@@ -64,8 +68,9 @@
         vmbackup \
           -storageDataPath=/var/lib/private/victoriametrics \
           -snapshot.createURL=${vmUrl}/snapshot/create \
-          -origin=azblob://${ports.backupContainer}/victoriametrics/latest \
-          -dst="azblob://${ports.backupContainer}/victoriametrics/weekly/$week"
+          ${vmbackupS3} \
+          -origin=s3://${ports.backupBucket}/victoriametrics/latest \
+          -dst="s3://${ports.backupBucket}/victoriametrics/weekly/$week"
       fi
       # Every night, so a cleanup that failed is done the next night: keep
       # the eight newest complete copies (vmbackup writes
@@ -164,7 +169,7 @@
         # complete/<day> names the generation to restore and moves to the new
         # one only after it is whole, so the previous one stays restorable
         # until then. Files the previous generation already has are copied
-        # inside Azure (--copy-dest), not uploaded again.
+        # inside Object Storage (--copy-dest), not uploaded again.
         old_gen=
         if grep -qx "$day" <<<"$complete"; then
           old_gen=$(rclone cat "${remote}/victorialogs/complete/$day")
@@ -204,6 +209,9 @@
     wants = ["network-online.target"];
     serviceConfig = {
       Type = "oneshot";
+      # The backup key; a missing file fails the run, and the freshness
+      # check sees it.
+      EnvironmentFile = ports.backupEnv;
       ExecStart = "${script}/bin/${script.name}";
       Nice = 10;
       IOSchedulingClass = "idle";
@@ -211,9 +219,9 @@
     };
   };
 in {
-  systemd.services.history-backup-victoriametrics = unit "Back up VictoriaMetrics to Azure Blob" ["victoriametrics.service"] backupMetrics;
+  systemd.services.history-backup-victoriametrics = unit "Back up VictoriaMetrics to Object Storage" ["victoriametrics.service"] backupMetrics;
   # VictoriaMetrics too: the run records its success there.
-  systemd.services.history-backup-victorialogs = unit "Back up VictoriaLogs partitions to Azure Blob" ["victorialogs.service" "victoriametrics.service"] backupLogs;
+  systemd.services.history-backup-victorialogs = unit "Back up VictoriaLogs partitions to Object Storage" ["victorialogs.service" "victoriametrics.service"] backupLogs;
 
   systemd.timers = {
     history-backup-victoriametrics = {

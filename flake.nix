@@ -72,7 +72,7 @@
         ./hosts/black/configuration.nix
       ];
 
-      # Metrics and logs history on Azure (hosts/history, runbooks/history-host.md).
+      # Metrics and logs history on IONOS Cloud (hosts/history, runbooks/history-host.md).
       history = mkNixos "history" [
         inputs.disko.nixosModules.disko
         ./hosts/history/configuration.nix
