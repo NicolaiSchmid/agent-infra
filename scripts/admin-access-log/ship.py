@@ -354,7 +354,7 @@ def read_entries(cursor, since, now):
         cut = incomplete_from(entries, now if give_up else None)
         if cut > 0 or not entries:
             return entries[:cut], more
-        if not more:
+        if not more or give_up:
             return [], False  # only open events so far; the next run sees them whole
         limit *= 2  # one event spans the whole batch: read further
 
@@ -385,6 +385,19 @@ def read_journal(cursor, since, now, limit):
     return entries, more
 
 
+def oldest_entry():
+    """Realtime (microseconds) of the oldest entry journald still holds, or None."""
+    proc = subprocess.Popen(['journalctl', '--output=json', '--no-pager', '--quiet'],
+                            stdout=subprocess.PIPE, text=True)
+    try:
+        oldest = proc.stdout.readline()
+    finally:
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
+    return int(json.loads(oldest)['__REALTIME_TIMESTAMP']) if oldest else None
+
+
 def journal_gap(cursor=None, since=None):
     """True when journald already deleted entries after the cursor, or after
     the first run's start while no upload has succeeded yet (its size cap),
@@ -395,16 +408,9 @@ def journal_gap(cursor=None, since=None):
             return False
         after = int(stamp, 16)
     else:
-        after = since * 1_000_000
-    proc = subprocess.Popen(['journalctl', '--output=json', '--no-pager', '--quiet'],
-                            stdout=subprocess.PIPE, text=True)
-    try:
-        oldest = proc.stdout.readline()
-    finally:
-        proc.kill()
-        proc.stdout.close()
-        proc.wait()
-    return bool(oldest) and int(json.loads(oldest)['__REALTIME_TIMESTAMP']) > after
+        after = since * 1_000_000 + 999_999  # since is in whole seconds
+    oldest = oldest_entry()
+    return oldest is not None and oldest > after
 
 
 def read_credentials(path):
@@ -483,7 +489,10 @@ def main(argv=None):
     elif since_file.exists():  # a retry: nothing shipped since the first run
         gap = journal_gap(since=int(since_file.read_text().strip()))
     else:
-        save(since_file, str(int(time.time()) - args.first_run_since))
+        # Never before the oldest entry, so a young host's journal is no gap.
+        oldest = oldest_entry()
+        start = int(time.time()) - args.first_run_since
+        save(since_file, str(max(start, oldest // 1_000_000 if oldest else start)))
         gap = False
     # After the first-run start is saved, so a bad key file does not move it.
     credentials = read_credentials(args.credentials)

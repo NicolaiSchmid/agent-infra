@@ -64,8 +64,8 @@ objects). auditd's own log rotates after
 5 × 8 MiB, which a busy root shell can fill in a day, and `ausearch
 --checkpoint` would add a second cursor that has to advance in step with the
 first. auditd stays on as the local copy (deleted after 365 days like the
-journal) and keeps the records out of the
-kernel log. After the switch, compare both copies once: the count of
+journal) and keeps the records out of the kernel log. After the switch,
+compare both copies once: the count of
 `ausearch -k admin_exec -i --start today | grep -c '^type=EXECVE'` must
 match `journalctl _TRANSPORT=audit _AUDIT_TYPE_NAME=EXECVE --since today | wc -l`
 (journald's rate limit is meant for units, not for kernel audit records).

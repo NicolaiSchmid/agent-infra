@@ -229,7 +229,7 @@ class MainTest(unittest.TestCase):
             puts = self.run_main(d, journal, [])
             self.assertEqual(puts, [])
             self.assertEqual((Path(d) / 'cursor').read_text(), 'c-pam_unix')
-            self.assertTrue(any(a.startswith('--since=@') for a in journal.calls[0]))
+            self.assertTrue(any(a.startswith('--since=@') for call in journal.calls for a in call))
 
     def test_cap_keeps_interleaved_audit_events_together(self):
         early = str(int(T) - 10_000_000)
@@ -266,6 +266,15 @@ class MainTest(unittest.TestCase):
             self.run_main(d, journal, ['200'])
         since = [a for call in journal.calls for a in call if a.startswith('--since=')]
         self.assertEqual(since, ['--since=@913600', '--since=@913600'])
+
+    def test_young_journal_is_no_gap(self):
+        journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5')], oldest=str(int(T) - 3_600_000_000))
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit) as failed:
+                self.run_main(d, journal, ['500'])
+            self.assertNotEqual(failed.exception.code, 1)
+            self.assertEqual((Path(d) / 'since').read_text(), str(int(T) // 1_000_000 - 3600))
+            self.run_main(d, journal, ['200'])  # no gap reported
 
     def test_gap_before_the_first_upload_fails_the_run(self):
         journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5')])
@@ -328,8 +337,7 @@ class MainTest(unittest.TestCase):
         with patch.object(ship.subprocess, 'Popen', side_effect=lambda *a, **k: proc()):
             self.assertTrue(ship.journal_gap(cursor='s=a;i=1;b=c;m=1;t=1ff;x=0'))
             self.assertFalse(ship.journal_gap(cursor='s=a;i=1;b=c;m=1;t=200;x=0'))
-            self.assertFalse(ship.journal_gap(since=1))
-            self.assertTrue(ship.journal_gap(since=0))
+            self.assertFalse(ship.journal_gap(since=0))  # whole seconds: 512 µs is inside
 
     def test_curl_error_after_200_is_a_failed_upload(self):
         done = subprocess.CompletedProcess([], 18, stdout='200', stderr='')
