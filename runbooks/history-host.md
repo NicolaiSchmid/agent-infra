@@ -160,18 +160,31 @@ Nicolai's steps, in order. Nothing here has been applied.
    `tag:history` (Settings → Keys). It goes onto the host's disk at
    install, never into a file of the repository or the shell history.
 5. **Prove the target is fresh.** nixos-anywhere formats the whole disk:
-   history included. The target must be the Ubuntu image just ordered, its
-   disk `osDisk` in `hosts/history/ports.nix` (`/dev/vda`; if not, change
-   `osDisk` in a commit and install that revision). Anything else stops:
+   history included. The target must be the Ubuntu image just ordered: its
+   address the one the Cloud Panel shows for the new VPS (compare by eye,
+   not from memory or shell history), one disk of about 60 GB that is
+   `osDisk` in `hosts/history/ports.nix` (`/dev/vda`; if not, change
+   `osDisk` in a commit and install that revision), Ubuntu installed
+   minutes ago, and nothing else on it. Anything else stops:
 
    ```sh
    ssh root@<public_ip> 'set -eu; os=/dev/vda
+     hostname; ip -4 -br addr show scope global
      lsblk -dno NAME,SIZE,TYPE
      [ -b "$os" ] || { echo "$os missing: stop"; exit 1; }
+     [ "$(lsblk -dno NAME -e 7,11 | wc -l)" -eq 1 ] || { echo "more than one disk: stop"; exit 1; }
+     lsblk -lno MOUNTPOINTS "$os" | grep -qx / || { echo "root is not on $os: stop"; exit 1; }
+     . /etc/os-release; [ "$ID" = ubuntu ] || { echo "not Ubuntu ($ID): stop"; exit 1; }
      [ ! -e /etc/NIXOS ] || { echo "already NixOS: this may hold the history, see Reinstall: stop"; exit 1; }
      [ ! -e /var/lib/private/victoriametrics ] || { echo "history found: stop"; exit 1; }
+     born=$(stat -c %W /etc/hostname)   # 0: unknown, judged by the confirmation below
+     [ "$born" -eq 0 ] || [ $(( $(date +%s) - born )) -lt 86400 ] || { echo "installed over a day ago, not just ordered: stop"; exit 1; }
+     [ -z "$(ls -A /home /srv /opt 2>/dev/null)" ] || { echo "data in /home, /srv or /opt: stop"; exit 1; }
      echo "fresh Ubuntu on $os: ok"'
    ```
+
+   Then type the address once more as confirmation, so a pasted wrong one
+   stops here: `read -r ip; [ "$ip" = <public_ip> ] && echo confirmed`.
 
 6. **NixOS and the tailnet.** From Atlas, at the agent-infra revision to
    install, built on Atlas. The auth key goes into a private temporary

@@ -159,30 +159,38 @@ def batches(deployment: str, entries: list):
         yield b"".join(lines), len(lines), tail
 
 
+def deliver(vector: str, deployment: str, lines: list) -> None:
+    """Post lines until Vector acknowledges them. A batch Vector rejects as
+    a bad or too large payload (400, 413) is split in halves and each half
+    sent again, so only the entry at fault is skipped, said so, and the
+    logs after it keep flowing. Any other refusal (a wrong path, auth, a
+    timeout) is about the endpoint, not the entries: retry."""
+    backoff = 1
+    while True:
+        try:
+            post(vector, b"".join(lines))
+            return
+        except urllib.error.HTTPError as error:
+            if error.code in (400, 413):
+                if len(lines) > 1:
+                    half = len(lines) // 2
+                    deliver(vector, deployment, lines[:half])
+                    deliver(vector, deployment, lines[half:])
+                else:
+                    print(f"{deployment}: Vector rejected an entry ({error.code}); it is not shipped", file=sys.stderr, flush=True)
+                return
+            print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
+        except (urllib.error.URLError, OSError) as error:
+            print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
+        time.sleep(backoff)
+        backoff = min(backoff * 2, BACKOFF_MAX_S)
+
+
 def ship(vector: str, deployment: str, entries: list, state: str, cursor: float) -> None:
     """Every batch until Vector acknowledges it, recording the last entry
     after each, so an acknowledged batch is not sent again."""
-    for data, count, last in batches(deployment, entries):
-        backoff = 1
-        while True:
-            try:
-                post(vector, data)
-                break
-            except urllib.error.HTTPError as error:
-                if error.code in (400, 413):
-                    # Vector will never take this batch (a bad or too large
-                    # payload); skip it, say so, and keep the logs after it
-                    # flowing. Any other refusal (a wrong path, auth, a
-                    # timeout) is about the endpoint, not the entries: retry.
-                    print(f"{deployment}: Vector rejected {count} entries ({error.code}); they are not shipped", file=sys.stderr, flush=True)
-                    break
-                print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
-                time.sleep(backoff)
-                backoff = min(backoff * 2, BACKOFF_MAX_S)
-            except (urllib.error.URLError, OSError) as error:
-                print(f"{deployment}: Vector refused a batch ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
-                time.sleep(backoff)
-                backoff = min(backoff * 2, BACKOFF_MAX_S)
+    for data, _count, last in batches(deployment, entries):
+        deliver(vector, deployment, [line + b"\n" for line in data.split(b"\n") if line])
         save_state(state, cursor, last)
 
 
