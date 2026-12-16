@@ -191,6 +191,10 @@ def root_command(entries):
     for entry in entries:
         by_type.setdefault(field(entry, '_AUDIT_TYPE_NAME') or '', []).append(field(entry, 'MESSAGE') or '')
     syscall = audit_fields((by_type.get('SYSCALL') or [''])[0])
+    if 'SYSCALL' not in by_type and 'EXECVE' in by_type:
+        # Only the admin_exec rule produces EXECVE records here; its SYSCALL
+        # record was lost (journald gets it first), so ship what is left.
+        syscall = {'key': f'"{AUDIT_KEY}"'}
     if unquote(syscall.get('key', '')) != AUDIT_KEY:
         return None
     # Without EXECVE (records lost, see incomplete_from) the command is still
@@ -211,6 +215,8 @@ def root_command(entries):
         detail['argv_truncated'] = True
     if incomplete:
         detail['argv_incomplete'] = True
+    if 'SYSCALL' not in by_type:
+        detail['syscall_missing'] = True
     return iso(entries[0]), 'root_command', user_name(auid), detail
 
 
@@ -363,8 +369,10 @@ def read_entries(cursor, since, now):
     the first run), settled for SETTLE_SECONDS, ending where no audit event is
     split (incomplete_from).
 
-    Returns (entries, more): more is True when the cap cut the read short. An
-    empty list with more False means nothing can be committed yet.
+    Returns (entries, more, complete): more is True when the cap cut the read
+    short; complete is True when everything up to the settle edge is in
+    entries (nothing held back). An empty list with more False means nothing
+    can be committed yet.
     """
     limit = MAX_ENTRIES
     while True:
@@ -378,9 +386,9 @@ def read_entries(cursor, since, now):
         cut = incomplete_from(entries, now if give_up else None,
                               None if not more else len(entries) // 2)
         if cut > 0 or not entries:
-            return entries[:cut], more
+            return entries[:cut], more, not more and cut == len(entries)
         if not more or give_up:
-            return [], False  # only open events so far; the next run sees them whole
+            return [], False, False  # only open events so far; the next run sees them whole
         limit *= 2  # one event spans the whole batch: read further
 
 
@@ -433,16 +441,18 @@ def oldest_entry():
 
 
 def journal_gap(cursor=None, since=None):
-    """True when journald already deleted entries after the cursor, or after
-    the first run's start while no upload has succeeded yet (its size cap),
-    so the bucket misses them. A cursor's t= field is its realtime."""
+    """True when journald already deleted entries after both the cursor and
+    the second `since` (the scan watermark, or the first run's start while
+    no upload has succeeded yet), so the bucket misses them. A cursor's t=
+    field is its realtime."""
+    after = -1
     if cursor:
         stamp = dict(part.partition('=')[::2] for part in cursor.split(';')).get('t')
         if not stamp:
             return False
         after = int(stamp, 16)
-    else:
-        after = since * 1_000_000 + 999_999  # since is in whole seconds
+    if since is not None:
+        after = max(after, since * 1_000_000 + 999_999)  # since is in whole seconds
     oldest = oldest_entry()
     return oldest is not None and oldest > after
 
@@ -526,10 +536,14 @@ def main(argv=None):
     # The first run's start is fixed once, so retries while the store is
     # unreachable do not let the oldest entries slide out of the window.
     since_file = args.state / 'since'
+    # Second up to which every matching entry was read, even when none came:
+    # journald deleting only entries older than that is no gap.
+    scanned_file = args.state / 'scanned'
+    scanned = int(scanned_file.read_text().strip()) if scanned_file.exists() else None
     if cursor_file.exists():
-        gap = journal_gap(cursor=cursor_file.read_text().strip())
+        gap = journal_gap(cursor=cursor_file.read_text().strip(), since=scanned)
     elif since_file.exists():  # a retry: nothing shipped since the first run
-        gap = journal_gap(since=int(since_file.read_text().strip()))
+        gap = journal_gap(since=max(int(since_file.read_text().strip()), scanned or 0))
     else:
         # Never before the oldest entry, so a young host's journal is no gap.
         oldest = oldest_entry()
@@ -546,8 +560,10 @@ def main(argv=None):
         cursor = cursor_file.read_text().strip() if cursor_file.exists() else None
         since = None if cursor else int(since_file.read_text().strip())
         now = time.time()
-        entries, more = read_entries(cursor, since, now)
+        entries, more, complete = read_entries(cursor, since, now)
         if not entries:
+            if complete:
+                save(scanned_file, str(int(now) - SETTLE_SECONDS))
             break
         batch = events(entries, args.host)
         if batch:
@@ -556,6 +572,8 @@ def main(argv=None):
             upload(args, credentials, body, now, f'{len(batch)} events')
             shipped += len(batch)
         save(cursor_file, field(entries[-1], '__CURSOR'))
+        if complete:
+            save(scanned_file, str(int(now) - SETTLE_SECONDS))
         if not more:
             break
     # An empty object at least every HEARTBEAT_SECONDS tells an idle host

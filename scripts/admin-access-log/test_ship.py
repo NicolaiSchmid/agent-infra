@@ -185,7 +185,8 @@ class FakeJournal:
             return type('P', (), {'stdout': io.StringIO(''.join(lines)), 'kill': lambda s: None,
                                   'wait': lambda s: 0})()
         after = next((a.split('=', 1)[1] for a in args if a.startswith('--after-cursor=')), None)
-        start = 0 if after is None else [e['__CURSOR'] for e in self.entries].index(after) + 1
+        cursors = [e['__CURSOR'] for e in self.entries]
+        start = 0 if after is None else cursors.index(after) + 1 if after in cursors else len(cursors)
         lines = [json.dumps(e) + '\n' for e in self.entries[start:]]
 
         class Proc:
@@ -368,6 +369,21 @@ class MainTest(unittest.TestCase):
             puts = self.run_main(d, journal, ['200'] * 6)
         shipped = [json.loads(x) for _, _, body in puts for x in body.splitlines()]
         self.assertEqual([e['detail']['argv'] for e in shipped], [None] + [['ls', '-la']] * 3)
+
+    def test_quiet_host_rotation_is_no_gap(self):
+        journal = FakeJournal([syslog('sshd', 'Invalid user a from 1.2.3.4 port 5', __CURSOR='s=a;i=1;t=1')])
+        with tempfile.TemporaryDirectory() as d:
+            self.run_main(d, journal, ['200'])
+            journal.entries = []  # nothing new; unrelated logs rotated the old entry away
+            journal.oldest = str(int(self.now) * 1_000_000 - 30_000_000)
+            self.now += 60
+            self.run_main(d, journal, [])  # no SystemExit: the scan reached past the oldest entry
+
+    def test_orphan_execve_ships_as_partial_command(self):
+        e = ship.events(exec_records('400')[1:], 'black')
+        self.assertEqual(len(e), 1)
+        self.assertEqual((e[0]['kind'], e[0]['detail']['argv'], e[0]['detail']['syscall_missing']),
+                         ('root_command', ['ls', '-la'], True))
 
     def test_cap_inside_a_burst_of_commands(self):
         # A batch that starts with audit records and ends mid-event.
