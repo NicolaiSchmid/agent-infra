@@ -44,6 +44,12 @@ AUDIT_KEY = 'admin_exec'
 # audit event (SYSCALL, EXECVE, CWD, ...) lands in the same batch.
 SETTLE_SECONDS = 5
 MAX_ENTRIES = 5000
+# A batch that one unfinished audit event spans is read again this many
+# times larger at most (entries are slimmed to KEEP_FIELDS, so memory stays
+# well under the unit's limit) before that event counts as having lost records.
+MAX_GROWTH = 8
+KEEP_FIELDS = ('_TRANSPORT', 'SYSLOG_IDENTIFIER', 'MESSAGE', '_UID', '_CMDLINE', '_BOOT_ID', '_AUDIT_ID',
+               '_AUDIT_TYPE_NAME', '_SOURCE_REALTIME_TIMESTAMP', '__REALTIME_TIMESTAMP', '__CURSOR')
 # An audit event still missing records after this long has lost them.
 STALE_SECONDS = 60
 MAX_BATCHES = 50
@@ -344,7 +350,7 @@ def read_entries(cursor, since, now):
         # A capped read may end inside an event, so the stale rule waits until
         # a read reaches the edge, or an event that never completes would
         # otherwise make the reads grow without end.
-        give_up = not more or limit >= MAX_ENTRIES * 64
+        give_up = not more or limit >= MAX_ENTRIES * MAX_GROWTH
         cut = incomplete_from(entries, now if give_up else None)
         if cut > 0 or not entries:
             return entries[:cut], more
@@ -367,7 +373,8 @@ def read_journal(cursor, since, now, limit):
             if len(entries) == limit:
                 more = True
                 break
-            entries.append(json.loads(raw))
+            entry = json.loads(raw)
+            entries.append({k: entry[k] for k in KEEP_FIELDS if k in entry})
     finally:
         if more:
             proc.kill()
@@ -467,7 +474,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not HOST.fullmatch(args.host):
         raise SystemExit('Host name must be lower-case letters, digits and dashes')
-    credentials = read_credentials(args.credentials)
     cursor_file = args.state / 'cursor'
     # The first run's start is fixed once, so retries while the store is
     # unreachable do not let the oldest entries slide out of the window.
@@ -479,6 +485,8 @@ def main(argv=None):
     else:
         save(since_file, str(int(time.time()) - args.first_run_since))
         gap = False
+    # After the first-run start is saved, so a bad key file does not move it.
+    credentials = read_credentials(args.credentials)
     if gap:
         print('<3>journald deleted entries after the cursor before they were shipped; '
               'the bucket has a gap (runbooks/admin-access-log.md)', file=sys.stderr)

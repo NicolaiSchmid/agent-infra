@@ -67,6 +67,9 @@ in {
     ];
 
     security.auditd.enable = true;
+    # auditd's file copy follows the host's 365-day deletion
+    # (log-retention.nix); its rotation alone is by size only.
+    systemd.tmpfiles.rules = ["e /var/log/audit - - - 365d"];
     security.audit = {
       enable = true;
       # A root shell during a rebuild can exec thousands of processes a
