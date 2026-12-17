@@ -4,11 +4,11 @@
   "workspaces": {
     "": {
       "dependencies": {
-        "t3": "0.1.16-nightly.20261211.6081",
+        "t3": "0.1.17-nightly.20261217.6373",
       },
     },
   },
   "packages": {
-    "t3": ["t3@0.1.16-nightly.20261211.6081", "", { "bin": { "t3": "bin/t3.mjs" } }, "sha512-DY0MV28dfzz+618kbkM/YYBkcu/C1LBBie+S5JLOXFOZZGnlMdGNIevNv//acCSjPmlLX3QNCS6og1N3XkB7yw=="],
+    "t3": ["t3@0.1.17-nightly.20261217.6373", "", { "bin": { "t3": "bin/t3.mjs" } }, "sha512-BtnQ+kS0xrmK0SSCgEo3efur5uMlJOMG4YSMH9WWR8dPStEYQkxZGRsxaFKLqLeiSO0yv90CMNyMa6LRrJIweA=="],
   }
 }

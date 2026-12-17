@@ -25,7 +25,7 @@
   t3 = import ../../modules/t3-runtime.nix {
     inherit pkgs;
     baseDir = stateDir;
-    version = "0.1.16-nightly.20261211.6081";
+    version = "0.1.17-nightly.20261217.6373";
   };
 
   # Tools an agent needs to diagnose black and the atlas VM.
