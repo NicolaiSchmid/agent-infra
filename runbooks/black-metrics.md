@@ -101,7 +101,7 @@ key.
 | Source | Series | Notes |
 |---|---|---|
 | Convex, `deployment="june-prod"` and `"modus-gateway-prod"` | Every metric Convex has recorded since its last start | Labels as above |
-| Convex histograms | `<name>_vmbucket{vmrange="<start>...<end>"}`, `<name>_vmsum`, `<name>_vmcount` | Gauges holding cumulative counts. 18 log-spaced buckets per decade from 1e-9 to 1e18; only non-empty buckets appear. Count of observations at or above a bound = sum of the buckets whose start is at or above it |
+| Convex histograms | `convex_local_backend_<name>_vmbucket{vmrange="<start>...<end>"}`, `_vmsum`, `_vmcount` (self-hosted Convex prefixes every metric) | Gauges holding cumulative counts. 18 log-spaced buckets per decade from 1e-9 to 1e18; only non-empty buckets appear. Count of observations at or above a bound = sum of the buckets whose start is at or above it |
 | Convex counters | `<name>` (most end in `_total`) | Gauges holding the cumulative count |
 | Both | Restart at zero when their backend restarts; a decrease is a reset | |
 | Host, `deployment="black"` | `system_cpu_*` (time and utilization per CPU and state, frequency, counts, load averages), `system_memory_*` and `system_linux_memory_*` (usage, utilization, limit, hugepages, dirty, shared), `system_disk_*` (io, io_time, operations, operation_time, pending, merged, weighted_io_time), `system_filesystem_*`, `system_network_*` (io, packets, errors, dropped, connections, conntrack), `system_paging_*`, `system_processes_*` | Every metric of the scrapers, optional ones included |

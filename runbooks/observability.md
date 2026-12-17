@@ -68,8 +68,8 @@ so `container_id` names those lines too.
   the host, the collector and the shippers.
 - `job`: `convex`, `hostnet`, `otelcol`, the collector's host metrics, or
   `shippers`; `shipper`: `vmagent` or `vector`.
-- Convex histograms are `<name>_vmbucket{vmrange="<lo>...<hi>"}`,
-  `<name>_vmsum`, `<name>_vmcount`; counters and histograms are stored as
+- Convex histograms are `convex_local_backend_<name>_vmbucket{vmrange="<lo>...<hi>"}`,
+  `_vmsum`, `_vmcount` (self-hosted Convex prefixes every metric); counters and histograms are stored as
   gauges holding cumulative values. `rate()` and `increase()` work on them
   and treat a backend restart as a reset. MetricsQL's `histogram_quantile`
   reads `vmrange` buckets directly.
@@ -104,19 +104,19 @@ curl -s "$vm/api/v1/query" --data-urlencode 'query=up' | jq '.data.result[] | [.
 
 # p95 function latency per function type, June prod, last hour, 5-minute steps
 curl -s "$vm/api/v1/query_range" \
-  --data-urlencode 'query=histogram_quantile(0.95, sum by (vmrange, udf_type) (rate(udf_service_request_seconds_vmbucket{deployment="june-prod"}[5m])))' \
+  --data-urlencode 'query=histogram_quantile(0.95, sum by (vmrange, udf_type) (rate(convex_local_backend_udf_service_request_seconds_vmbucket{deployment="june-prod"}[5m])))' \
   --data-urlencode "start=$(date -d '1 hour ago' +%s)" --data-urlencode "end=$(date +%s)" --data-urlencode step=5m \
   | jq '.data.result[] | {udf_type: .metric.udf_type, values: [.values[][1]]}'
 
 # Failed function runs per type in a window (status: success, error,
 # developer_error, canceled)
 curl -s "$vm/api/v1/query" \
-  --data-urlencode 'query=sum by (udf_type, status) (increase(udf_service_request_seconds_vmcount{deployment="june-prod", status!="success"}[1h]))' \
+  --data-urlencode 'query=sum by (udf_type, status) (increase(convex_local_backend_udf_service_request_seconds_vmcount{deployment="june-prod", status!="success"}[1h]))' \
   --data-urlencode "time=2026-12-15T14:00:00Z"
 
 # Commit latency to SQLite, p99, both deployments
 curl -s "$vm/api/v1/query" --data-urlencode \
-  'query=histogram_quantile(0.99, sum by (vmrange, deployment) (rate(database_commit_seconds_vmbucket[10m])))'
+  'query=histogram_quantile(0.99, sum by (vmrange, deployment) (rate(convex_local_backend_database_commit_seconds_vmbucket[10m])))'
 
 # black: CPU iowait share and load
 curl -s "$vm/api/v1/query" --data-urlencode \
@@ -124,7 +124,7 @@ curl -s "$vm/api/v1/query" --data-urlencode \
 
 # Which metrics exist, and their labels
 curl -s "$vm/api/v1/label/__name__/values" | jq -r '.data[]' | grep '^udf_'
-curl -s "$vm/api/v1/series" --data-urlencode 'match[]=http_handle_duration_seconds_vmcount{deployment="june-prod"}' | jq '.data[0]'
+curl -s "$vm/api/v1/series" --data-urlencode 'match[]=convex_local_backend_http_handle_duration_seconds_vmcount{deployment="june-prod"}' | jq '.data[0]'
 ```
 
 `time` and `start`/`end` take Unix seconds or RFC 3339. Queries run up to 5
