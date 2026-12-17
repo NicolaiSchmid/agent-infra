@@ -31,6 +31,8 @@ in {
     (import ./routes.nix {inherit stateDir traefikDynamicDir;})
     (import ./executor-db.nix {inherit stateDir;})
     (import ./data-db.nix {inherit stateDir;})
+    (import ./metrics.nix {inherit stateDir;})
+    (import ./history-shipping.nix {inherit stateDir;})
   ];
 
   virtualisation.docker = {

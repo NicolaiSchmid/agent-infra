@@ -1,4 +1,8 @@
-{pkgs, lib, ...}: let
+{
+  pkgs,
+  lib,
+  ...
+}: let
   # Atlas follows the nightly channel, like Forge; the stable launcher
   # (protocol 3) stays compatible with the nightly child runtime.
   t3 = import ../../modules/t3-runtime.nix {

@@ -1,0 +1,232 @@
+# OpenTelemetry Collector on black (metrics.nix, metrics/compose.yaml): the
+# one metrics endpoint the status checker scrapes,
+# https://metrics.modusservice.com/metrics (june repository,
+# .plans/2026-12-15-latency-monitoring.md, step 4).
+#
+# Everything there is: every metric of June's and the gateway's production
+# Convex backends (DISABLE_METRICS_ENDPOINT=false in convex/deployments.nix),
+# every metric of the host scrapers below, and the collector's own. The
+# checker keeps the full history for analysis, so nothing is selected here.
+#
+# Technical state only, never client data (june repository,
+# .plans/2026-12-09-status-pages.md, "No client data leaves black"). Two
+# guards, explained label by label in runbooks/black-metrics.md, "Data rule":
+# - a denylist of labels that carry ids or values a caller controls, dropped
+#   at the scrape;
+# - a cardinality guard that removes any other label once it gains more new
+#   values in a day than a label with a fixed set of values ever does.
+
+extensions:
+  bearertokenauth:
+    # One key per line; any one is accepted. Reloaded when the file changes
+    # (runbooks/black-metrics.md, "Rotate the key").
+    filename: /run/metrics-key/token
+
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: convex
+          scrape_interval: 15s
+          scrape_timeout: 10s
+          # Through nginx (rewrite.conf), which makes Convex's vmhistogram
+          # type readable.
+          static_configs:
+            - targets: ["rewrite:8080"]
+              labels: {deployment: june-prod, __metrics_path__: /june-prod/metrics}
+            - targets: ["rewrite:8080"]
+              labels: {deployment: modus-gateway-prod, __metrics_path__: /modus-gateway-prod/metrics}
+          relabel_configs:
+            # Both targets share nginx's address; name each by its backend.
+            - source_labels: [deployment]
+              target_label: instance
+          metric_relabel_configs:
+            # A Convex histogram is <name>_bucket{vmrange="a...b"}, <name>_sum
+            # and <name>_count. Read without a type, the three would be folded
+            # into one series by their common prefix and the buckets lost; as
+            # _vmbucket, _vmsum and _vmcount each stays its own series. No
+            # other Convex metric ends in these suffixes (checked against its
+            # registrations, bb31399c).
+            - source_labels: [__name__]
+              regex: "(.+)_(bucket|sum|count)"
+              target_label: __name__
+              replacement: "$${1}_vm$${2}"
+  # The collector's own metrics, outside the Convex pipeline so their types
+  # and labels stay as they are.
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: otelcol
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["127.0.0.1:8888"]
+              labels: {deployment: black}
+  # Delivery to the history host (history-shipping.nix): vmagent for metrics,
+  # Vector for logs. Only their delivery counters come here, for the pager;
+  # vmagent ships all of their own metrics to the history host itself.
+  prometheus/shippers:
+    config:
+      scrape_configs:
+        - job_name: shippers
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["host.docker.internal:13305"]
+              labels: {deployment: black, shipper: vmagent}
+            - targets: ["host.docker.internal:13304"]
+              labels: {deployment: black, shipper: vector}
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              regex: "vmagent_remotewrite_(requests|errors|retries_count|packets_dropped|samples_dropped|rows_pushed_after_relabel|bytes_sent)_total|vmagent_remotewrite_pending_data_bytes|vm_persistentqueue_(blocks|bytes)_dropped_total|vm_promscrape_scrapes_(total|failed_total)|vector_component_(sent|received|discarded)_events_total|vector_component_errors_total|vector_http_client_(errors|responses)_total|vector_buffer_(events|byte_size|discarded_events_total)"
+            # The queue's directory on black; it says nothing the url does not.
+            - action: labeldrop
+              regex: path
+  # black's network counters, from the sidecar in the host's network
+  # namespace (otelcol-hostnet.yaml): inside this container /proc/net is the
+  # container's own namespace.
+  prometheus/hostnet:
+    config:
+      scrape_configs:
+        - job_name: hostnet
+          scrape_interval: 15s
+          # The history host's series keep their own job and deployment
+          # (otelcol-hostnet.yaml, prometheus/history); black's network
+          # counters carry none and get job hostnet.
+          honor_labels: true
+          static_configs:
+            - targets: ["host.docker.internal:13302"]
+  host_metrics:
+    root_path: /hostfs
+    collection_interval: 15s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.frequency: {enabled: true}
+          system.cpu.physical.count: {enabled: true}
+          system.cpu.utilization: {enabled: true}
+      load: {}
+      memory:
+        metrics:
+          system.linux.memory.available: {enabled: true}
+          system.linux.memory.dirty: {enabled: true}
+          system.memory.limit: {enabled: true}
+          system.memory.linux.hugepages.limit: {enabled: true}
+          system.memory.linux.hugepages.page_size: {enabled: true}
+          system.memory.linux.hugepages.reserved: {enabled: true}
+          system.memory.linux.hugepages.surplus: {enabled: true}
+          system.memory.linux.hugepages.usage: {enabled: true}
+          system.memory.linux.hugepages.utilization: {enabled: true}
+          system.memory.linux.shared: {enabled: true}
+          system.memory.page_size: {enabled: true}
+          system.memory.utilization: {enabled: true}
+      # The NVMe disks and zram; not the 64 network block devices of atlas.
+      disk:
+        include:
+          devices: ["nvme.*", "zram.*"]
+          match_type: regexp
+      # Real filesystems only: overlay mounts are named after container
+      # layer ids.
+      filesystem:
+        include_fs_types:
+          fs_types: [btrfs, ext4, vfat, xfs]
+          match_type: strict
+        metrics:
+          system.filesystem.utilization: {enabled: true}
+      # The network scraper runs in otelcol-hostnet.yaml (prometheus/hostnet).
+      paging:
+        metrics:
+          system.paging.utilization: {enabled: true}
+      # Counts only. The per-process scraper (names, command lines, owners)
+      # is not enabled.
+      processes: {}
+
+processors:
+  # Sized by a load test on 2026-12-15 (runbooks/black-metrics.md,
+  # "Resources"): two backends of 46,000 series each peaked at 650 MiB.
+  # Above the soft limit (576 MiB) the collector refuses a scrape rather
+  # than grow.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 720
+    spike_limit_mib: 144
+  # 1. The label denylist (runbooks/black-metrics.md, "Data rule"). Series
+  #    that only differed in a removed label are summed, not left as
+  #    duplicates for the exporter to drop.
+  # 2. The cardinality guard strips a label only from gauges and delta sums
+  #    (it cannot merge cumulative streams), so Convex's counters are read as
+  #    gauges: each holds the cumulative value, which restarts at zero with
+  #    its backend. Its histograms are gauges already (vmbucket, vmsum,
+  #    vmcount). A sum of cumulative values stays cumulative.
+  transform/convex:
+    error_mode: ignore
+    metric_statements:
+      - context: datapoint
+        statements:
+          - delete_matching_keys(attributes, "^(.+_id|client_version|version|key)$")
+      - context: metric
+        statements:
+          - convert_sum_to_gauge() where type == METRIC_DATA_TYPE_SUM
+          - aggregate_on_attributes("sum") where type == METRIC_DATA_TYPE_GAUGE
+  # A label gaining more than 500 values a day that it did not have the day
+  # before is removed from that metric (the metric stays, its series merge).
+  # Labels with a fixed set of values gain none after their first day, and
+  # the largest, `table`, has fewer than 500 (June's schema); a stray id or
+  # request-controlled label gains new values every day. For up to a minute
+  # after a strip (metric_expiration) the export holds both the merged and
+  # the old series of that metric; the checker skips that metric for that
+  # minute (runbooks/black-metrics.md, "Data rule").
+  cardinality_guardian:
+    enforcement_mode: strip_and_reaggregate
+    max_cardinality_delta_per_epoch: 500
+    epoch_duration_seconds: 86400
+    never_drop_labels: [deployment, job, instance, vmrange]
+    max_tracker_count: 20000
+    top_offenders_count: 20
+    drop_log_max_per_epoch: 20
+  transform/host:
+    error_mode: ignore
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(attributes["deployment"], "black") where attributes["deployment"] == nil
+  batch: {}
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    auth:
+      authenticator: bearertokenauth
+    # A series not updated for four scrapes is dropped, so a restarted
+    # backend's series that it has not recorded again do not linger with
+    # pre-restart values.
+    metric_expiration: 1m
+    without_scope_info: true
+
+service:
+  extensions: [bearertokenauth]
+  telemetry:
+    logs:
+      level: warn
+    # The collector's own metrics (including the cardinality guard's
+    # otelcol_processor_cardinality_* offenders), scraped by the otelcol job.
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+  pipelines:
+    metrics/convex:
+      receivers: [prometheus]
+      processors: [memory_limiter, transform/convex, cardinality_guardian, batch]
+      exporters: [prometheus]
+    metrics/self:
+      receivers: [prometheus/self, prometheus/shippers]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    metrics/host:
+      receivers: [host_metrics, prometheus/hostnet]
+      processors: [memory_limiter, transform/host, batch]
+      exporters: [prometheus]

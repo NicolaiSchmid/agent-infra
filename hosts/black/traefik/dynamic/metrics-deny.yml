@@ -1,0 +1,22 @@
+# Convex backends answer GET /metrics themselves (a meta route on both the
+# API port and the HTTP-actions port, ahead of any HTTP action) once
+# DISABLE_METRICS_ENDPOINT is false (convex/deployments.nix). That must never
+# reach the internet through any Convex hostname or custom domain: this
+# router takes /metrics on every public host and answers 403. Only
+# metrics.modusservice.com, the bearer-keyed collector (metrics/compose.yaml,
+# priority 100001), is above it. A file, not a container label, so the deny
+# stands even when the collector does not run.
+http:
+  middlewares:
+    metrics-deny:
+      ipAllowList:
+        # Nothing outside the Traefik container itself.
+        sourceRange: ["127.0.0.1/32"]
+  routers:
+    convex-metrics-deny:
+      rule: Path(`/metrics`)
+      priority: 100000
+      entryPoints: [websecure]
+      middlewares: [metrics-deny]
+      service: noop@internal
+      tls: {}
