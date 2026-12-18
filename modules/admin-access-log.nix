@@ -51,6 +51,25 @@ in {
         Provisioned out of band, never in Git or the Nix store.
       '';
     };
+    recipient = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "age1…";
+      description = ''
+        MODUS's public age recipient. Every object is encrypted to it before
+        upload, so the bucket holds ciphertext only; the identity that opens
+        it stays in the password manager and is used only for an extract.
+        The same recipient June's Convex holds (ADMIN_ACCESS_LOG_AGE_RECIPIENT).
+      '';
+    };
+    retentionDays = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 90;
+      description = ''
+        Days of the COMPLIANCE lock each upload asks for, the same days as the
+        bucket's default (NicolaiSchmid/june shared/admin-access/retention.json).
+      '';
+    };
     firstRunSince = lib.mkOption {
       type = lib.types.ints.positive;
       default = 86400;
@@ -63,6 +82,10 @@ in {
       {
         assertion = lib.hasPrefix "https://" cfg.endpoint && cfg.region != "" && cfg.bucket != "";
         message = "services.adminAccessLog needs an https endpoint, a region and a bucket";
+      }
+      {
+        assertion = cfg.recipient != null && builtins.match "age1[02-9ac-hj-np-z]{58}" cfg.recipient != null;
+        message = "services.adminAccessLog needs MODUS's age recipient (age1…)";
       }
     ];
 
@@ -89,7 +112,7 @@ in {
       description = "Ship admin access and changes to the append-only log bucket";
       after = ["network-online.target"];
       wants = ["network-online.target"];
-      path = [pkgs.python3 pkgs.curl config.systemd.package];
+      path = [pkgs.python3 pkgs.curl pkgs.age config.systemd.package];
       serviceConfig = {
         Type = "oneshot";
         # Reads the journal through the group, never as root.
@@ -115,6 +138,10 @@ in {
           cfg.region
           "--bucket"
           cfg.bucket
+          "--recipient"
+          (toString cfg.recipient)
+          "--retention-days"
+          (toString cfg.retentionDays)
           "--first-run-since"
           (toString cfg.firstRunSince)
         ];

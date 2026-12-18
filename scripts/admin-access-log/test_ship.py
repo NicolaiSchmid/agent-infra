@@ -12,6 +12,8 @@ ship = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ship)
 
 BOOT = 'b0'
+RECIPIENT = 'age1zlzfc0e3zzgp5npgfeev75ae902q5u4trduuud6zmclsaqlju4mqc030zj'
+SEALED = b'age-sealed:'
 T = '1797418481500247'  # 2026-12-16T10:54:41.500Z
 
 
@@ -247,7 +249,13 @@ class MainTest(unittest.TestCase):
         puts = []
 
         def fake_run(args, input=None, capture_output=None, text=None):
+            if args[0] == 'age':
+                # Stands in for age: marks the body as sealed for this recipient.
+                self.assertEqual(args[1:], ['--encrypt', '--recipient', RECIPIENT])
+                return subprocess.CompletedProcess(args, 0, stdout=SEALED + input, stderr=b'')
             body = Path(args[args.index('--upload-file') + 1]).read_bytes()
+            self.assertTrue(body.startswith(SEALED))
+            body = body[len(SEALED):]
             if not body:  # heartbeat
                 self.beats.append(args[-1])
                 return subprocess.CompletedProcess(args, 0, stdout='200', stderr='')
@@ -256,7 +264,8 @@ class MainTest(unittest.TestCase):
         with patch.object(ship.subprocess, 'Popen', journal), patch.object(ship.subprocess, 'run', fake_run), \
                 patch.object(ship.time, 'time', side_effect=lambda: self.now):
             ship.main(['--state', d, '--credentials', str(creds), '--host', 'black',
-                       '--endpoint', 'https://s3.example.test/', '--region', 'eu-test', '--bucket', 'log'])
+                       '--endpoint', 'https://s3.example.test/', '--region', 'eu-test', '--bucket', 'log',
+                       '--recipient', RECIPIENT])
         return puts
 
     def test_cursor_advances_only_after_200(self):
@@ -273,6 +282,11 @@ class MainTest(unittest.TestCase):
                               r'\d{8}T\d{6}Z-[0-9a-f]{16}\.ndjson$')
         self.assertTrue(url.endswith(ship.hashlib.sha256(body).hexdigest()[:16] + '.ndjson'))
         self.assertIn('aws:amz:eu-test:s3', args)
+        # Its own 90-day compliance lock, whatever the bucket's default says.
+        self.assertIn('x-amz-object-lock-mode: COMPLIANCE', args)
+        until = next(a for a in args if a.startswith('x-amz-object-lock-retain-until-date: '))
+        self.assertEqual(until.split(': ')[1], ship.dt.datetime.fromtimestamp(
+            int(self.now) + 90 * 86400, ship.dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
         # The secret goes to curl on stdin only.
         self.assertEqual(config, 'user = "AKID:s3cr/et+"\n')
         self.assertFalse(any('s3cr' in a for a in args))
@@ -456,9 +470,9 @@ class MainTest(unittest.TestCase):
 
     def test_curl_error_after_200_is_a_failed_upload(self):
         done = subprocess.CompletedProcess([], 18, stdout='200', stderr='')
-        args = type('A', (), {'region': 'r', 'endpoint': 'https://e', 'bucket': 'b'})()
+        args = type('A', (), {'region': 'r', 'endpoint': 'https://e', 'bucket': 'b', 'retention_days': 90})()
         with patch.object(ship.subprocess, 'run', return_value=done):
-            self.assertEqual(ship.put(args, ('k', 's'), 'host/x', b'{}\n'), '')
+            self.assertEqual(ship.put(args, ('k', 's'), 'host/x', b'{}\n', 0), '')
 
 if __name__ == '__main__':
     unittest.main()

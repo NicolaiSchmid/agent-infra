@@ -1,14 +1,19 @@
 """Ship admin access and changes on this host to the append-only log bucket.
 
 Usage: ship.py --state DIR --credentials FILE --host NAME --endpoint URL
-               --region REGION --bucket NAME [--first-run-since SECONDS]
+               --region REGION --bucket NAME --recipient AGE1...
+               [--retention-days DAYS] [--first-run-since SECONDS]
 
 Reads new journal entries since the cursor in DIR/cursor, turns the ones that
 record an admin access or change into one JSON line each, PUTs them as one
 NDJSON object to s3://<bucket>/host/<host>/<YYYY-MM-DD>/<stamp>-<sha16>.ndjson
 and advances the cursor only after the store answered 200. Nothing is ever
 overwritten: the key carries the body's hash, and the bucket's Object Lock
-keeps every version. Why the journal is the only source, which entries count
+keeps every version. Each object is encrypted with `age` to MODUS's public
+recipient first, so the bucket (IONOS Cloud) holds ciphertext only and the
+plaintext never touches the disk; only the extract holds the identity. Each
+upload asks for its own COMPLIANCE lock of --retention-days, whatever the
+bucket's default says. Why the journal is the only source, which entries count
 and how the bucket is set up: runbooks/admin-access-log.md.
 
 The credentials file holds AWS_ACCESS_KEY_ID=... and AWS_SECRET_ACCESS_KEY=...
@@ -62,6 +67,8 @@ MAX_BATCHES = 50
 MAX_ARGV_CHARS = 16384
 UNSET_ID = '4294967295'
 HOST = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
+# An X25519 recipient as age-keygen prints it (June: shared/admin-access/seal.ts).
+RECIPIENT = re.compile(r'age1[02-9ac-hj-np-z]{58}')
 
 KV = re.compile(r'([A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?)=("[^"]*"|\S*)')
 SSH_ACCEPTED = re.compile(
@@ -515,20 +522,33 @@ def object_key(host, body, now):
     return f'host/{host}/{stamp:%Y-%m-%d}/{stamp:%Y%m%dT%H%M%SZ}-{digest}.ndjson'
 
 
-def put(args, credentials, key, body):
-    """PUT one object with curl's SigV4; returns the HTTP status code."""
+def seal(args, body):
+    """The batch encrypted with age to MODUS's recipient, never on disk in clear."""
+    result = subprocess.run(['age', '--encrypt', '--recipient', args.recipient],
+                            input=body, capture_output=True)
+    if result.returncode != 0 or not result.stdout:
+        # age's message names no content; the batch stays in the journal.
+        raise SystemExit(f'age exited {result.returncode}; cursor kept')
+    return result.stdout
+
+
+def put(args, credentials, key, body, now):
+    """PUT one sealed object with curl's SigV4; returns the HTTP status code."""
     key_id, secret = credentials
-    with tempfile.NamedTemporaryFile(prefix='batch-', suffix='.ndjson') as tmp:
+    retain_until = dt.datetime.fromtimestamp(int(now) + args.retention_days * 86400, dt.timezone.utc)
+    with tempfile.NamedTemporaryFile(prefix='batch-', suffix='.age') as tmp:
         tmp.write(body)
         tmp.flush()
         result = subprocess.run(
             ['curl', '--silent', '--show-error', '--config', '-',
              '--aws-sigv4', f'aws:amz:{args.region}:s3',
              '--upload-file', tmp.name,
-             '--header', 'Content-Type: application/x-ndjson',
+             '--header', 'Content-Type: application/octet-stream',
              # Object Lock buckets require an integrity header on PutObject.
              '--header', 'Content-MD5: ' + base64.b64encode(hashlib.md5(body).digest()).decode(),
              '--header', 'x-amz-content-sha256: ' + hashlib.sha256(body).hexdigest(),
+             '--header', 'x-amz-object-lock-mode: COMPLIANCE',
+             '--header', f'x-amz-object-lock-retain-until-date: {retain_until:%Y-%m-%dT%H:%M:%SZ}',
              '--connect-timeout', '10', '--max-time', '120',
              '--output', '/dev/null', '--write-out', '%{http_code}',
              f'{args.endpoint.rstrip("/")}/{args.bucket}/{key}'],
@@ -542,7 +562,9 @@ def put(args, credentials, key, body):
 
 def upload(args, credentials, body, now, what):
     """PUT one object or exit with the cursor kept; marks the last upload."""
-    status = put(args, credentials, object_key(args.host, body, now), body)
+    # The key hashes the plaintext, so a retried batch lands on the same key;
+    # its fresh ciphertext is a new version the extract compares by text.
+    status = put(args, credentials, object_key(args.host, body, now), seal(args, body), now)
     if status != '200':
         raise SystemExit(f'Upload of {what} answered {status or "no response"}; cursor kept')
     save(args.state / 'last-upload', str(int(now)))
@@ -565,10 +587,16 @@ def main(argv=None):
     parser.add_argument('--endpoint', required=True)
     parser.add_argument('--region', required=True)
     parser.add_argument('--bucket', required=True)
+    parser.add_argument('--recipient', required=True)
+    parser.add_argument('--retention-days', type=int, default=90)
     parser.add_argument('--first-run-since', type=int, default=86400)
     args = parser.parse_args(argv)
     if not HOST.fullmatch(args.host):
         raise SystemExit('Host name must be lower-case letters, digits and dashes')
+    if not RECIPIENT.fullmatch(args.recipient):
+        raise SystemExit('Recipient must be an age X25519 recipient (age1...)')
+    if args.retention_days < 1:
+        raise SystemExit('Retention must be at least one day')
     cursor_file = args.state / 'cursor'
     # The first run's start is fixed once, so retries while the store is
     # unreachable do not let the oldest entries slide out of the window.

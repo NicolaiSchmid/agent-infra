@@ -1,24 +1,31 @@
 # Admin access log (IONOS Object Lock bucket)
 
-**Status:** prepared 2026-12-16, **not deployed**. Nothing switches until
-Nicolai Schmid says so: no `nixos-rebuild switch` of black for this change
-before the bucket and the host key exist and he has given the go.
+**Status:** prepared 2026-12-16, store and encryption settled 2026-12-18,
+**not deployed**. Nothing switches until Nicolai Schmid says so: no
+`nixos-rebuild switch` of black for this change before the bucket, the host
+key and the age recipient exist and he has given the go. Until then the
+module is off on black (`enable = false`).
 
 The June DSFA promises (R2) that every admin access and every change on the
 June servers is logged in a store outside the servers that only accepts new
-entries and that even the administrator cannot delete. Decided by Nicolai
-Schmid on 2026-12-16: one IONOS Cloud Object Storage bucket (S3 API; IONOS
-has signed a § 203 StGB agreement), created with Object Lock in COMPLIANCE
-mode and a default retention of 90 days. The servers hold only write-only
-keys.
+entries and that even the administrator cannot delete. The store: one
+IONOS Cloud Object Storage bucket (IONOS Cloud GmbH, S3 API) created with
+Object Lock in COMPLIANCE mode and a default retention of 90 days, declared
+in OpenTofu in the June repository (`infra/cloud/audit/ionos/`, runbook
+`docs/infrastructure/admin-access-log.md` there). Decided by Nicolai Schmid
+on 2026-12-18 (June plan `.plans/2026-12-15-admin-access-log.md`, A1 and
+A4): every object is encrypted with `age` to MODUS's public recipient before
+upload, so IONOS holds ciphertext only and needs no § 203 commitment (AVV
+§ 5 Abs. 5). The servers hold only write-only keys and the recipient; the
+identity that opens the objects stays in the password manager.
 
 | Prefix | Writer | Content |
 |---|---|---|
 | `host/<hostname>/<YYYY-MM-DD>/<YYYYMMDDTHHMMSSZ>-<sha256[:16]>.ndjson` | the host (this repo, `modules/admin-access-log.nix`) | SSH logins, sudo/su, root commands, system switches |
 | `june/<deployment>/<tenantId>/<YYYY-MM-DD>/...json` | June's Convex (NicolaiSchmid/june) | operator reads of tenant data |
 
-IONOS is not yet in Anlage 3 (subprocessor list); that is tracked in the June
-DSFA pull request (NicolaiSchmid/june #1822).
+IONOS Cloud Object Storage goes into Anlage 3 (subprocessor list) through the
+June DSFA pull request (NicolaiSchmid/june #1822).
 
 ## What the host ships
 
@@ -46,6 +53,13 @@ host) imports the module and sets the same options.
   the store answered 200. A failed upload exits non-zero and the next run
   retries the same entries. The key holds the hash of the body, and Object
   Lock keeps every version, so nothing is ever overwritten.
+
+Each batch is piped through `age --encrypt --recipient <recipient>` and
+uploaded from a temporary file that holds only the ciphertext, with its own
+COMPLIANCE lock of `retentionDays` (`x-amz-object-lock-retain-until-date`),
+so a bucket default shortened later cannot shorten it. The object key hashes
+the plaintext, so a retried batch lands on the same key as a new version
+whose ciphertext differs; June's extract compares versions by their text.
 
 ### Why the journal is the only source
 
@@ -108,89 +122,32 @@ on a June server: read secrets from files or stdin (`cat > file`, paste,
 Ctrl-D), pass client identifiers only where the task needs them, and never
 paste document content into `echo`/`printf` arguments.
 
-## 1. Create the bucket (once, IONOS owner account)
+## 1. Key pair, bucket and keys (June repository)
 
-On the Mac, with the IONOS owner key in a temporary AWS profile. Confirm the
-region first: Object Lock has to be available for the bucket type there; the
-values below (`eu-central-3`, Berlin) are the proposal in
-`hosts/black/configuration.nix` and change in the same pull request if
-another region is chosen.
-
-```sh
-export AWS_PROFILE=ionos-owner
-E=https://s3.eu-central-3.ionoscloud.com R=eu-central-3 B=modus-admin-access-log
-
-aws s3api create-bucket --endpoint-url $E --region $R --bucket $B \
-  --create-bucket-configuration LocationConstraint=$R \
-  --object-lock-enabled-for-bucket
-
-aws s3api put-object-lock-configuration --endpoint-url $E --region $R --bucket $B \
-  --object-lock-configuration '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":90}}}'
-
-aws s3api get-object-lock-configuration --endpoint-url $E --region $R --bucket $B
-aws s3api get-bucket-versioning --endpoint-url $E --region $R --bucket $B   # Enabled
-```
-
-Object Lock can only be switched on when the bucket is created. COMPLIANCE
-means no one, the IONOS account owner included, can delete an object version
-or shorten its retention before the 90 days are over.
-
-Object Lock does not delete anything when the 90 days are over. A lifecycle
-rule does: it puts a delete marker on each object after 91 days (allowed,
-the locked version stays) and removes the then noncurrent version a day
-later, once its lock has expired. Entries hold command lines and login data,
-so they are kept for the retention period and then deleted. Whether 90 days
-is also the deletion deadline the DSFA states is to be confirmed in the DSFA
-pull request; the rule changes with it.
-
-```sh
-aws s3api put-bucket-lifecycle-configuration --endpoint-url $E --region $R --bucket $B \
-  --lifecycle-configuration '{"Rules":[
-    {"ID":"delete-after-retention","Status":"Enabled","Filter":{"Prefix":""},
-     "Expiration":{"Days":91},"NoncurrentVersionExpiration":{"NoncurrentDays":1}},
-    {"ID":"drop-expired-markers","Status":"Enabled","Filter":{"Prefix":""},
-     "Expiration":{"ExpiredObjectDeleteMarker":true}}]}'
-aws s3api get-bucket-lifecycle-configuration --endpoint-url $E --region $R --bucket $B
-```
-
-## 2. Keys and bucket policy
-
-Three IONOS users without any other Object Storage grants, one S3 key each:
+Follow `docs/infrastructure/admin-access-log.md` in NicolaiSchmid/june:
+`age-keygen` on the Mac (identity to the password manager, recipient is
+public), then apply `infra/cloud/audit/ionos/`. It creates the bucket with
+Object Lock (COMPLIANCE, 90 days from `shared/admin-access/retention.json`),
+the lifecycle that deletes a day after the lock, three users with one key
+each and the bucket policy:
 
 | User | Key lives | May |
 |---|---|---|
-| `aal-host-writer` | `/root/admin-access-log/host-writer.env` on each June host | `s3:PutObject` on `host/*` |
-| `aal-june-writer` | June's Convex deployment env (June repo) | `s3:PutObject` on `june/*` |
+| `aal-host-writer` | `/root/admin-access-log/host-writer.env` on each June host | `s3:PutObject`, `s3:PutObjectRetention` on `host/*` |
+| `aal-june-writer` | June's Convex deployment env | the same on `june/*` |
 | `aal-reader` | the password manager only, never on a server | read and list, for extracts |
 
-Take each principal's exact form from IONOS's bucket policy documentation for
-the bucket type (user-owned: `arn:aws:iam:::user/<canonical user id>`,
-contract-owned: `arn:aws:iam:::user/<contract number>:<user uuid>`).
+## 2. Enable the module on black
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {"Sid": "HostWritesHost", "Effect": "Allow", "Principal": {"AWS": ["<host-writer>"]},
-     "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::modus-admin-access-log/host/*"]},
-    {"Sid": "JuneWritesJune", "Effect": "Allow", "Principal": {"AWS": ["<june-writer>"]},
-     "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::modus-admin-access-log/june/*"]},
-    {"Sid": "ReaderReads", "Effect": "Allow", "Principal": {"AWS": ["<reader>"]},
-     "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectRetention", "s3:ListBucket", "s3:ListBucketVersions"],
-     "Resource": ["arn:aws:s3:::modus-admin-access-log", "arn:aws:s3:::modus-admin-access-log/*"]},
-    {"Sid": "WritersOnlyPut", "Effect": "Deny", "Principal": {"AWS": ["<host-writer>", "<june-writer>"]},
-     "NotAction": ["s3:PutObject"],
-     "Resource": ["arn:aws:s3:::modus-admin-access-log", "arn:aws:s3:::modus-admin-access-log/*"]}
-  ]
-}
+In `hosts/black/configuration.nix`, in one pull request:
+
+```nix
+services.adminAccessLog = {
+  enable = true;
+  recipient = "age1…"; # the public recipient from step 1
+  # endpoint, region and bucket as the OpenTofu outputs say
+};
 ```
-
-```sh
-aws s3api put-bucket-policy --endpoint-url $E --region $R --bucket $B --policy file://policy.json
-```
-
-If IONOS rejects `NotAction`, drop that statement: the writers then hold only
-what the two Allow statements grant, which the checks in step 4 prove.
 
 ## 3. Put the host key on black
 
@@ -225,9 +182,11 @@ journalctl -u admin-access-log-ship -n 5   # "shipped N events"
 # Make events: a login and a root command, then wait a minute.
 ssh root@black 'true'
 
-# From the Mac, with the read key (password manager):
+# From the Mac, with the read key and the age identity (password manager);
+# endpoint, region and bucket as the OpenTofu outputs say:
+E=https://s3.eu-central-3.ionoscloud.com R=eu-central-3 B=modus-admin-access-log
 AWS_PROFILE=aal-reader aws s3 ls --endpoint-url $E --region $R s3://$B/host/black/$(date -u +%F)/
-AWS_PROFILE=aal-reader aws s3 cp --endpoint-url $E --region $R s3://$B/host/black/<day>/<object> - | jq -c .
+AWS_PROFILE=aal-reader aws s3 cp --endpoint-url $E --region $R s3://$B/host/black/<day>/<object> - | age -d -i <identity file> | jq -c .
 AWS_PROFILE=aal-reader aws s3api get-object-retention --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object>
 # Mode COMPLIANCE, RetainUntilDate about 90 days ahead.
 ```
@@ -240,9 +199,9 @@ AWS_PROFILE=aal-host aws s3 ls --endpoint-url $E --region $R s3://$B/
 AWS_PROFILE=aal-host aws s3api get-object --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object> /dev/null
 AWS_PROFILE=aal-host aws s3api delete-object --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object>
 echo x | AWS_PROFILE=aal-host aws s3 cp --endpoint-url $E --region $R - s3://$B/june/probe.json
-# Owner key: a locked version cannot be deleted.
-AWS_PROFILE=ionos-owner aws s3api list-object-versions --endpoint-url $E --region $R --bucket $B --prefix host/black/<day>/
-AWS_PROFILE=ionos-owner aws s3api delete-object --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object> --version-id <id>
+# Operator key (docs/infrastructure/ionos-cloud.md in the June repo): a locked version cannot be deleted.
+AWS_PROFILE=ionos-operator aws s3api list-object-versions --endpoint-url $E --region $R --bucket $B --prefix host/black/<day>/
+AWS_PROFILE=ionos-operator aws s3api delete-object --endpoint-url $E --region $R --bucket $B --key host/black/<day>/<object> --version-id <id>
 ```
 
 (A plain `delete-object` without `--version-id` by the owner only adds a
@@ -283,8 +242,9 @@ lines are matched by wording, not by a documented format.
   the last 24 hours as new objects (duplicates, never loss).
 - Extracts for a client or an auditor: read key, list every version
   (`aws s3api list-object-versions --prefix host/<hostname>/`), fetch each
-  by `--version-id` (a plain `aws s3 sync` sees current versions only), then
-  `jq` filter on each event's `at`. The day in the object key is the
+  by `--version-id` (a plain `aws s3 sync` sees current versions only),
+  decrypt each with `age -d -i <identity file>`, then `jq` filter on each
+  event's `at`. June's `scripts/admin-access/extract.ts` does all of this. The day in the object key is the
   upload day, not the event day: take the day after the range too, and after
   an outage every day up to its recovery. The read key never goes onto a
   server.
@@ -316,8 +276,6 @@ lines are matched by wording, not by a documented format.
 - Whether R2 needs changes by shell builtins too (file-write audit rules on
   the client-data paths), or the program-level record above suffices.
 
-- Region and endpoint of the bucket (Object Lock availability per IONOS
-  bucket type), bucket name.
 - Alert when the shipper fails or the cursor falls behind: needs a check in
   June's `hostedRuns/alerts:report` before `scripts/june-alert.py` can send
   it.
