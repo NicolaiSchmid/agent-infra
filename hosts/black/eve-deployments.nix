@@ -5,23 +5,15 @@
 # pins bytes the operator provisions on black. Bump all of them together:
 # runbooks/black-agent-source.md, "Bump the eve-deployments pin".
 {
-  # eve-deployments PR #130 merge commit on main (2026-11-25): the builder
-  # passes hosted.json `models` (platform models) and `runCostCap` (the
-  # author's default cost cap per run) through to June. Includes PR #129 (the
-  # runner serves protocol 3 runs on the protocol 2 path and refuses an
-  # unknown protocol per run instead of exiting), PR #127 (callJuneRequest,
-  # a typed June call under the workflow's own key), PR #128 (a failed Eve turn commits `fail`, so June ends the run failed and
-  # alerts; June #1531), PR #125 (hosted.json manifests, juneTools()), PR #124
-  # (batched replay reads), PR #122 and #123 (flushed publication, restore by
-  # digest), PR #120 (runner slots) and everything before it.
-  revision = "0bda7f5d509da4218514fe48d97ad24f398d00ea";
+  # Includes platform retention and the first native runner published to R2.
+  revision = "be0ca1bcdca379a51a3e770ac6ba054587e2daac";
   # NAR hash of `git archive <revision>` unpacked (`nix hash path`).
-  sourceHash = "sha256-tE3V1QiETwkczInGZbsmC6xx2DRnbx7E1fxBdCyu+xE=";
+  sourceHash = "sha256-f6IynPPGffozuwhNx/dLdzhGpWKZ9kwrWOlVPcDOgVE=";
   # fetchNpmDeps of that tree's package-lock.json (`prefetch-npm-deps`).
   npmDepsHash = "sha256-I7qC4awVQ9naCwXzqFb2TEqjFMqo280DcrMpSgm/VRg=";
-  # The CI run's `native-runner` artifact for the same revision.
+  # The CI run and checksum of the private R2 bundle for the same revision.
   runner = {
-    run = "45629162596";
-    sha256 = "4220d61111457de9580e4683478bf8498e0ec01936edd33aff3ed9ff9cb2edc2";
+    run = "50494049720";
+    sha256 = "a120025ab9cd599e39bb8615b5e3188a49975faacba31a73e5e133ae6968ba6c";
   };
 }
