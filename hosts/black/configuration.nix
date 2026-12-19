@@ -23,7 +23,17 @@ in {
     ./tailnet-refuse.nix
     ./t3code.nix
     ../../modules/log-retention.nix
+    ../../modules/admin-access-log.nix
   ];
+
+  # DSFA R2: admin access and changes go to the IONOS Object Lock bucket.
+  services.adminAccessLog = {
+    enable = true;
+    recipient = "age1v7l5fvt3rmc9xpt3hd4hv2wphvq6hw8uln9p0pl4s5e77fjnjdhqrjt2ln";
+    endpoint = "https://s3.eu-central-3.ionoscloud.com";
+    region = "eu-central-3";
+    bucket = "modus-admin-access-log";
+  };
 
   boot.loader.grub = {
     enable = true;
