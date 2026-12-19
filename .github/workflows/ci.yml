@@ -22,6 +22,29 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
 
+  black-metrics-collector:
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate both collector configurations with their pinned image
+        run: |
+          image=$(sed -n 's/^ *image: *\(otel.*\)/\1/p' hosts/black/metrics/compose.yaml)
+          mkdir -p "$RUNNER_TEMP/hostfs"
+          for config in otelcol otelcol-hostnet; do
+            docker run --rm \
+              -v "$PWD/hosts/black/metrics/$config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+              -v "$RUNNER_TEMP/hostfs:/hostfs:ro" \
+              "$image" validate --config=/etc/otelcol-contrib/config.yaml
+          done
+      - name: Check the nginx configuration that makes Convex's metrics readable
+        run: |
+          image=$(sed -n 's/^ *image: *\(nginx.*\)/\1/p' hosts/black/metrics/compose.yaml)
+          docker run --rm \
+            -v "$PWD/hosts/black/metrics/rewrite.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/hosts/black/metrics/vmhistogram.conf:/etc/nginx/vmhistogram.conf:ro" \
+            "$image" nginx -t
+
   nix:
     # Atlas includes large tool bundles; use the organization's Linux runner pool.
     runs-on: ubicloud-standard-8

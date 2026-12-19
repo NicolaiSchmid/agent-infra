@@ -1,10 +1,6 @@
 # Admin access log (IONOS Object Lock bucket)
 
-**Status:** prepared 2026-12-16, store and encryption settled 2026-12-18,
-**not deployed**. Nothing switches until Nicolai Schmid says so: no
-`nixos-rebuild switch` of black for this change before the bucket, the host
-key and the age recipient exist and he has given the go. Until then the
-module is off on black (`enable = false`).
+**Status:** Configured for black on 2026-12-19. Before switching, verify the host key in step 3. After switching, verify delivery and retention as described below.
 
 The June DSFA promises (R2) that every admin access and every change on the
 June servers is logged in a store outside the servers that only accepts new

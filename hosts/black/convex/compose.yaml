@@ -38,8 +38,10 @@ services:
       S3_STORAGE_EXPORTS_BUCKET: ${CONVEX_NAME:?}-exports
       S3_STORAGE_SNAPSHOT_IMPORTS_BUCKET: ${CONVEX_NAME:?}-snapshot-imports
       # Nothing leaves the host: no usage beacon (self-hosted/advanced/
-      # disabling_logging.md), no metrics endpoint, function logs redacted
-      # in responses to clients.
+      # disabling_logging.md), function logs redacted in responses to
+      # clients, and no metrics endpoint unless an entry in deployments.nix
+      # switches it on for the collector (metrics.nix), which drops its
+      # id-bearing labels before export.
       DISABLE_BEACON: "true"
       DISABLE_METRICS_ENDPOINT: "true"
       REDACT_LOGS_TO_CLIENT: "true"

@@ -1,0 +1,109 @@
+# The OpenTelemetry Collector behind https://metrics.modusservice.com/metrics
+# (hosts/black/metrics.nix; configuration and data rule in otelcol.yaml;
+# operations in runbooks/black-metrics.md). Project black-metrics.
+#
+# - otelcol, the collector Traefik routes the public hostname to, on
+#   traefik-public and on the project's own network (bridge metrics0);
+# - rewrite, nginx, through which it reads the Convex backends on
+#   traefik-public (rewrite.conf);
+# - hostnet, a second collector in the host's network namespace for black's
+#   network counters, which otelcol reads through host-gateway on metrics0.
+# Loopback port 13300 for checks on the host. The bearer key is the only
+# way in; Traefik denies /metrics on every other host
+# (traefik/dynamic/metrics-deny.yml).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-otelcol-image: &otelcol-image
+  # opentelemetry-collector-contrib 0.166.0 (2026-11-25), by digest.
+  image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+
+services:
+  # Makes Convex's /metrics readable for the collector (rewrite.conf). Reached
+  # only by the collector, on this project's own network.
+  rewrite:
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    restart: unless-stopped
+    logging: *logging
+    oom_score_adj: 1000
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ${METRICS_REWRITE_CONFIG:?}:/etc/nginx/nginx.conf:ro
+      - ${METRICS_REWRITE_INCLUDE:?}:/etc/nginx/vmhistogram.conf:ro
+    networks: [default, traefik-public]
+    cgroup_parent: metrics.slice
+    mem_limit: 32m
+    memswap_limit: 32m
+    cpus: 0.25
+    pids_limit: 16
+
+  hostnet:
+    <<: *otelcol-image
+    restart: unless-stopped
+    logging: *logging
+    oom_score_adj: 1000
+    network_mode: host
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      GOMEMLIMIT: 48MiB
+    volumes:
+      - ${METRICS_HOSTNET_CONFIG:?}:/etc/otelcol-contrib/config.yaml:ro
+    cgroup_parent: metrics.slice
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.1
+    pids_limit: 32
+
+  otelcol:
+    <<: *otelcol-image
+    restart: unless-stopped
+    logging: *logging
+    # The first to go in a host-wide OOM: losing metrics costs nothing else.
+    oom_score_adj: 1000
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      # Go collects before the container limit, not at twice the live heap.
+      GOMEMLIMIT: 720MiB
+    volumes:
+      - ${METRICS_CONFIG:?}:/etc/otelcol-contrib/config.yaml:ro
+      # The key's directory, not the file, so a rewritten key is seen
+      # (bearertokenauth reloads it).
+      - ${METRICS_KEY_DIR:?}:/run/metrics-key:ro
+      # The host's /proc, /sys and mounts for host_metrics (root_path).
+      - /:/hostfs:ro,rslave
+    ports:
+      - 127.0.0.1:${METRICS_PORT:?}:8889
+    extra_hosts:
+      # hostnet, in the host's network namespace.
+      - host.docker.internal:host-gateway
+    depends_on: [rewrite, hostnet]
+    networks: [default, traefik-public]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.instance=main"
+      - "traefik.docker.network=traefik-public"
+      # Above the deny router for /metrics (priority 100000).
+      - "traefik.http.routers.black-metrics.rule=Host(`${METRICS_HOST:?}`) && Path(`/metrics`)"
+      - "traefik.http.routers.black-metrics.priority=100001"
+      - "traefik.http.routers.black-metrics.entrypoints=websecure"
+      - "traefik.http.routers.black-metrics.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.black-metrics.service=black-metrics"
+      - "traefik.http.services.black-metrics.loadbalancer.server.port=8889"
+    cgroup_parent: metrics.slice
+    mem_limit: ${METRICS_MEMORY:?}
+    memswap_limit: ${METRICS_MEMORY:?}
+    cpus: 0.5
+    pids_limit: 64
+
+networks:
+  default:
+    driver_opts:
+      # A fixed name, so the host firewall can accept hostnet's port from
+      # this network only (metrics.nix).
+      com.docker.network.bridge.name: metrics0
+  traefik-public:
+    external: true

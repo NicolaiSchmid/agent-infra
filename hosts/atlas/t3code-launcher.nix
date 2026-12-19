@@ -1,10 +1,14 @@
-{pkgs, lib, ...}: let
+{
+  pkgs,
+  lib,
+  ...
+}: let
   # Atlas follows the nightly channel, like Forge; the stable launcher
   # (protocol 3) stays compatible with the nightly child runtime.
   t3 = import ../../modules/t3-runtime.nix {
     inherit pkgs;
     baseDir = "/srv/agents-state/t3code";
-    version = "0.1.16-nightly.20261211.6081";
+    version = "0.1.17-nightly.20261217.6373";
   };
 in {
   systemd.services.t3code = {

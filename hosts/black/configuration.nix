@@ -27,13 +27,9 @@ in {
   ];
 
   # DSFA R2: admin access and changes go to the IONOS Object Lock bucket.
-  # Endpoint, region and bucket name are to be confirmed when the bucket is
-  # created; do not switch before the key is on black
-  # (runbooks/admin-access-log.md).
-  # Switched on at go-live together with MODUS's age recipient, generated
-  # then (runbooks/admin-access-log.md, step 1): enable = true; recipient = "age1…";
   services.adminAccessLog = {
-    enable = false;
+    enable = true;
+    recipient = "age1v7l5fvt3rmc9xpt3hd4hv2wphvq6hw8uln9p0pl4s5e77fjnjdhqrjt2ln";
     endpoint = "https://s3.eu-central-3.ionoscloud.com";
     region = "eu-central-3";
     bucket = "modus-admin-access-log";

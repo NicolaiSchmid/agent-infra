@@ -80,6 +80,10 @@
         # Pinned so an image bump cannot lower the turn ceiling below the
         # Node executor's 1800 s.
         V8_ACTION_USER_TIMEOUT_SECS = "1800";
+        # Prometheus /metrics for the status checker's collector
+        # (metrics.nix); Traefik denies the path on every public host
+        # (traefik/dynamic/metrics-deny.yml).
+        DISABLE_METRICS_ENDPOINT = "false";
       };
     };
     # The MODUS AI token gateway. 1536m since 2026-11-09: its Node actions
@@ -97,6 +101,8 @@
       sitePort = 13241;
       memory = "1536m";
       cpus = "1";
+      # Prometheus /metrics for the status checker, as for june-prod.
+      environment.DISABLE_METRICS_ENDPOINT = "false";
     };
     # modus-dev and modus-prod (13250-13261) were retired empty on 2026-11-05:
     # the MODUS site's backend moved into June's (modus repository,
