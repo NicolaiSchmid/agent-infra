@@ -171,13 +171,12 @@ can delay a later switch; investigate a stuck stop before forcing anything.
 The public infra repository must not vendor the private eve-deployments source.
 The unit verifies a SHA-256-pinned bundle before each start. The pin (revision,
 CI run, SHA-256) lives in `hosts/black/eve-deployments.nix`, shared with the
-agent-source toolchain; the eve-deployments CI run's `native-runner` artifact
-supplies the bundle. The runner reads the platform store from eve-deployments
-E6 (PR https://github.com/NicolaiSchmid/eve-deployments/pull/109) on. These
-commands run from an agent-infra checkout at the merged revision on the
-operator's authenticated workstation; they have not been run on black. Retain
-the artifact privately before GitHub's artifact retention expires.
-
+agent-source toolchain. The successful eve-deployments CI run records the
+private R2 object key and checksum. Configure an AWS CLI profile with the
+bucket's read-only credential and region `auto`. Set `R2_READ_PROFILE` to
+that profile and set `R2_ENDPOINT` and `R2_BUCKET` from the storage stack.
+Run these commands from the merged agent-infra checkout. Keep objects for the
+current pin and for rollback generations.
 ```sh
 sh <<'PROVISION'
 set -eu
@@ -188,8 +187,9 @@ EVE_SHA256=$(nix eval --raw -f "$pin" runner.sha256)
 test "$(gh api repos/NicolaiSchmid/eve-deployments/actions/runs/$EVE_RUN --jq .head_sha)" = "$EVE_REV"
 test "$(gh api repos/NicolaiSchmid/eve-deployments/actions/runs/$EVE_RUN --jq .conclusion)" = success
 bundle_dir=$(mktemp -d)
-gh run download "$EVE_RUN" --repo NicolaiSchmid/eve-deployments --name native-runner --dir "$bundle_dir"
-(cd "$bundle_dir" && sha256sum --check SHA256SUMS)
+trap 'unlink "$bundle_dir/runner.mjs"; rmdir "$bundle_dir"' EXIT
+aws --endpoint-url "${R2_ENDPOINT:?}" --profile "${R2_READ_PROFILE:?}" s3 cp \
+  "s3://${R2_BUCKET:?}/releases/native-runner/$EVE_REV/$EVE_SHA256/runner.mjs" "$bundle_dir/runner.mjs"
 test "$(sha256sum "$bundle_dir/runner.mjs" | cut -d' ' -f1)" = "$EVE_SHA256"
 # -n: inside this heredoc, ssh would otherwise read the rest of the script.
 ssh -n root@black 'set -e; test -d /root/hosted-runner; test -s /root/hosted-runner/june-dev-runner.key; test -s /root/hosted-runner/june-prod-runner.key'
