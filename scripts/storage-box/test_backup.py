@@ -233,7 +233,9 @@ class AgentArtifactsTest(unittest.TestCase):
             put_bundle(store, b'unreferenced', commit='3' * 40)
             pin = store / 'retention' / ('a' * 64)
             pin.mkdir(parents=True)
-            (pin / 'pin.json').write_text('{}')
+            (pin / 'pin.json').write_text(json.dumps({
+                'id': pin.name, 'artifact': digest,
+                'imageHash': hashlib.sha256(b'image archive').hexdigest()}))
             (pin / 'artifact').write_bytes(b'bundle of an open run')
             (pin / 'environment.tar').write_bytes(b'image archive')
             secrets = root / 'secrets'
@@ -270,6 +272,14 @@ class AgentArtifactsTest(unittest.TestCase):
             restored = work / 'retention' / pin.name
             for name in ('pin.json', 'artifact', 'environment.tar'):
                 self.assertEqual((restored / name).read_bytes(), (pin / name).read_bytes())
+            (restored / 'environment.tar').write_bytes(b'truncated')
+            with tarfile.open(root / 'damaged.tar', 'w') as tar:
+                tar.add(restored, arcname='retention/' + pin.name)
+                tar.add(work / 'retention-ids.json', arcname='retention-ids.json')
+            with tarfile.open(root / 'damaged.tar') as tar:
+                with self.assertRaisesRegex(ValueError, 'corrupt retention payload'):
+                    backup.verify_retention(tar, [pin.name])
+            (restored / 'environment.tar').write_bytes(b'image archive')
             (work / bundles[0]).write_bytes(b'tampered')
             with tarfile.open(extracted / 'recovery.tar', 'w') as tar:
                 for item in sorted(work.iterdir()):

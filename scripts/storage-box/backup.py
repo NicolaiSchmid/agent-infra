@@ -126,6 +126,27 @@ def archive_retention(tar, store, expected):
         raise ValueError('snapshot references missing retention pins')
 
 
+def verify_retention(tar, expected):
+    # Platform recovery separately checks runtime identity and loads the image.
+    if json.load(tar.extractfile('retention-ids.json')) != expected:
+        raise ValueError('retention references differ from snapshot')
+    held = set()
+    for member in tar:
+        if not member.name.startswith('retention/') or not member.name.endswith('/pin.json'):
+            continue
+        base = member.name.removesuffix('/pin.json')
+        pin = json.load(tar.extractfile(member))
+        if base != 'retention/' + pin['id'] or not DIGEST.fullmatch(pin['artifact']):
+            raise ValueError('invalid retention identity')
+        for name, digest in [('artifact', pin['artifact'][7:]), ('environment.tar', pin['imageHash'])]:
+            with tar.extractfile(f'{base}/{name}') as source:
+                if hashlib.file_digest(source, 'sha256').hexdigest() != digest:
+                    raise ValueError('corrupt retention payload')
+        held.add(pin['id'])
+    if set(expected) - held:
+        raise ValueError('missing archived retention pins')
+
+
 def read_regular(path):
     """Reads a regular file without following a symlink."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -290,6 +311,10 @@ def main():
                     path = Path(name)
                     if path.is_file() and path.suffix in {'.env', '.json', '.yaml', '.yml', '.toml'}:
                         tar.add(path, arcname='runtime/files' + name)
+        if a.agent_artifacts:
+            with tarfile.open(work / 'recovery.tar') as archive:
+                verify_retention(archive, expected)
+            metrics['retention_verified'] = True
         with a.zip.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         metrics.update(deployment=a.deployment, export_ts=a.export_ts,
