@@ -482,7 +482,8 @@ hashes in `e2b.nix` together.
   database volume directories are therefore created in `ExecStartPre`, not
   by tmpfiles.
 - A switch on black waits up to 90 s for a `dbus-broker` reload that times
-  out; harmless, but the switch takes that long.
+  out. Not harmless: on 2026-12-20 the broker died during one; check the bus
+  after every switch (`runbooks/black-dbus-after-switch.md`).
 - E2B's ClickHouse runs near its 768m cap at idle. If it gets OOM-killed,
   raise its `mem_limit` in `e2b/compose.black.yaml` (and the slice).
 
