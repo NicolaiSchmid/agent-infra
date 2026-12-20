@@ -142,12 +142,16 @@
     "agent-source-${name}" = lib.recursiveUpdate (common name) {
       description = "Agent source API and builder (${name})";
       wantedBy = lib.optionals instance.enable ["multi-user.target"];
-      # Only so that docker0's address exists; the builder never uses Docker.
+      # Retention archives and restores the pinned Docker image.
       after = ["docker.service"];
       requires = ["docker.service"];
       # Come back with dockerd, like the hosted runner.
       partOf = ["docker.service"];
+      path = (common name).path ++ [pkgs.docker];
       serviceConfig = {
+        # Retention clears setgid on staging directories. Keep pins runner-readable.
+        Group = "agent-artifacts";
+        SupplementaryGroups = ["docker"];
         ExecStartPre = prepare name;
         ExecStart = run "serve" name instance;
         RuntimeDirectory = "agent-source-${name}";
