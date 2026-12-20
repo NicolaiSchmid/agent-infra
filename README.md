@@ -190,4 +190,5 @@ ssh atlas 'docker ps --filter name=hermes'
 - [Hosted runner live acceptance, 2026-11-21](runbooks/hosted-runner-acceptance-2026-11-21.md)
 - [Personal messages on black (Synapse, Signal and WhatsApp bridges)](runbooks/black-messages.md)
 - [Admin access log to the IONOS Object Lock bucket (DSFA R2)](runbooks/admin-access-log.md)
+- [Convex keys on black: holders, read-only log key, residuals](runbooks/convex-scoped-keys.md)
 - [Secrets](secrets/README.md)

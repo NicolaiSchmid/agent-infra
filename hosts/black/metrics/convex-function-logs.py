@@ -15,8 +15,10 @@ MAX_RESPONSE_BYTES is skipped with a message in the journal: either would
 not fit this service's memory limit. Convex keeps these entries in memory only (MAX_UDF_EXECUTION
 per backend), so an outage longer than that ring loses the oldest.
 
-The admin key comes from systemd's credential directory (LoadCredential) and
-is only ever sent to the backend on 127.0.0.1. It is never logged.
+The key is a read-only admin key (convex/read-only-key.py, minted by
+history-shipping.nix): enough for the log stream, refused for any write. It
+comes from systemd's credential directory (LoadCredential) and is only ever
+sent to the backend on 127.0.0.1. It is never logged.
 
 Usage: convex-function-logs <deployment> <backend url> <vector url>
 """
@@ -247,9 +249,9 @@ def main() -> None:
             write_count(ooms, 0)
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
-                # A rotated admin key: exit, and systemd restarts the poller
-                # with the current credential.
-                print(f"{deployment}: backend refused the admin key ({error.code}); restarting to reload it", file=sys.stderr, flush=True)
+                # A rotated key: exit, and systemd restarts the poller with
+                # the current credential.
+                print(f"{deployment}: backend refused the key ({error.code}); restarting to reload it", file=sys.stderr, flush=True)
                 sys.exit(1)
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)
             time.sleep(backoff)

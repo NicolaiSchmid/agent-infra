@@ -63,6 +63,11 @@ jobs:
           python3 scripts/hosted-runner-runbook.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/june-alert.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/admin-access-log -p 'test_*.py'
+      - name: Test the read-only Convex key against the pinned image
+        # Python with cryptography from the flake's nixpkgs, as on black.
+        run: |
+          nix shell --impure --expr 'let f = builtins.getFlake (toString ./.); in f.inputs.nixpkgs.legacyPackages.x86_64-linux.python3.withPackages (p: [p.cryptography])' -c sh -c \
+            'PYTHONDONTWRITEBYTECODE=1 python3 hosts/black/convex/read-only-key.test.py && hosts/black/convex/read-only-key.e2e.sh'
       - name: Test Hovod initialization and secret handling
         run: PYTHONDONTWRITEBYTECODE=1 python3 hosts/forge/hovod/security.test.py
       - name: Test Hovod tailnet gateway
