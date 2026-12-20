@@ -121,6 +121,13 @@ Rebuild `black`:
 nixos-rebuild switch --flake github:NicolaiSchmid/agent-infra#black
 ```
 
+Then check that the system bus survived the switch
+([runbook](runbooks/black-dbus-after-switch.md)):
+
+```bash
+ssh root@black 'timeout 10 busctl --timeout=5 list | head -3; timeout 10 loginctl --no-pager list-sessions; systemctl is-system-running'
+```
+
 Rebuild `atlas`:
 
 ```bash
@@ -177,6 +184,7 @@ ssh atlas 'docker ps --filter name=hermes'
 - [Client-data stack demo on black (Convex, Garage, E2B, Traefik)](runbooks/black-client-data-demo.md)
 - [Historical: one/domovoi to black/atlas migration](runbooks/one-to-black-migration.md)
 - [Phone SBC on black](runbooks/black-phone-sbc.md)
+- [Black: check the system bus after every switch](runbooks/black-dbus-after-switch.md)
 - [Hosted workflow runner on black (E5)](runbooks/black-hosted-runner.md)
 - [Agent source, builder and artifact store on black (A1)](runbooks/black-agent-source.md)
 - [Hosted runner live acceptance, 2026-11-21](runbooks/hosted-runner-acceptance-2026-11-21.md)

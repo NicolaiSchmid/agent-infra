@@ -57,6 +57,13 @@ ssh root@black "nixos-rebuild switch --flake '$INFRA_FLAKE#black'"
 ssh root@atlas "nixos-rebuild switch --flake '$INFRA_FLAKE#atlas'"
 ```
 
+After black's switch, check that the system bus survived it, even when the
+switch exited 0 (`runbooks/black-dbus-after-switch.md`):
+
+```bash
+ssh root@black 'timeout 10 busctl --timeout=5 list | head -3; timeout 10 loginctl --no-pager list-sessions; systemctl is-system-running'
+```
+
 Black's full switch includes the operations T3 service and the current
 declarative Convex settings. Existing manual Convex overrides are reconciled
 by the configuration already on `main`. Its persistent Atlas VM definition
