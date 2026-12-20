@@ -212,18 +212,21 @@
           ${config.system.build.productBackupRunner}/bin/product-backup ${name} "$zip" "$ts" || offhost_status=$?
         ''}
 
-        # 30-day retention, the same as the off-host copy (AVV Anlage 2;
-        # runbooks/storage-box-product-recovery.md): delete daily ZIPs older
-        # than 30 days, never the newest. Names start with their UTC time.
-        cutoff=$(date -u -d '30 days ago' +%Y-%m-%dT%H%M%SZ)
+        # 14-day local retention: delete daily ZIPs older than 14 days, never
+        # the newest. Names start with their UTC time. The 30 days promised in
+        # AVV Anlage 2 are kept by the off-host Borg copy
+        # (runbooks/storage-box-product-recovery.md); this copy only serves
+        # fast restores and must not fill Black's disk.
+        cutoff=$(date -u -d '14 days ago' +%Y-%m-%dT%H%M%SZ)
         rclone lsf "$dest" | sort | head -n -1 | while read -r old; do
           [[ "$old" < "$cutoff" ]] || continue
           rclone deletefile "$dest/$old"
           echo "removed $old"
         done
         # Convex's own export objects (each also copied into $dest above) and
-        # finished snapshot-import uploads: nothing else removes them.
-        rclone delete --min-age 14d -v garage:${name}-exports
+        # finished snapshot-import uploads: nothing else removes them. Exports
+        # are full duplicates of the ZIPs in $dest, so keep them only 2 days.
+        rclone delete --min-age 2d -v garage:${name}-exports
         rclone delete --min-age 14d -v garage:${name}-snapshot-imports
         exit "$offhost_status"
       '';
