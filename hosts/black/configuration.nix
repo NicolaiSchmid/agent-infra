@@ -124,5 +124,17 @@ in {
     memoryPercent = 25;
   };
 
+  # Core dumps share the root filesystem with the Atlas VM images, which
+  # leave little free (runbooks/black-dbus-after-switch.md, incident of
+  # 2026-12-20, when it stood at 95%). Without a cap, node processes left
+  # ~650 MB a day there. 4G keeps one full Convex backend dump (1.8G) for
+  # debugging; dumps are vacuumed, or not stored, once less than 40G is free.
+  systemd.coredump.settings.Coredump = {
+    ExternalSizeMax = "4G";
+    ProcessSizeMax = "4G";
+    MaxUse = "4G";
+    KeepFree = "40G";
+  };
+
   system.stateVersion = "25.11";
 }
