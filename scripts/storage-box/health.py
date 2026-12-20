@@ -12,12 +12,12 @@ for name in sys.argv[2:]:
         age = time.time() - receipt['completed_at']
         if not 0 <= age < 36 * 3600:
             stale.append(name)
-        if receipt.get('agent_artifact_missing'):
+        if receipt.get('agent_artifact_missing') or receipt.get('retention_skipped'):
             incomplete.append(name)
     except (OSError, ValueError, KeyError):
         stale.append(name)
 if stale:
     print('Missing/stale off-host backup: ' + ', '.join(stale), file=sys.stderr)
 if incomplete:
-    print('Backup lacks referenced hosted-workflow bundles: ' + ', '.join(incomplete), file=sys.stderr)
+    print('Backup lacks hosted-workflow bundles or retention pins: ' + ', '.join(incomplete), file=sys.stderr)
 sys.exit((1 if stale else 0) | (2 if incomplete else 0))

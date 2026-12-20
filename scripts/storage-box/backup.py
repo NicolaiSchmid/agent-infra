@@ -1,6 +1,7 @@
 """Archive completed exports and executor and data database dumps; no raw live
 database or object-store reads."""
 import argparse
+from contextlib import ExitStack
 import gzip
 import hashlib
 import json
@@ -87,6 +88,94 @@ def referenced_digests(export):
                     raise ValueError(f'invalid artifact digest in {table}')
                 digests.add(row['artifact'])
     return sorted(digests)
+
+
+def retention_references(export):
+    """Match June's retentionReferences, including retired releases with open runs."""
+    with zipfile.ZipFile(export) as archive:
+        def rows(table):
+            name = table + '/documents.jsonl'
+            if name in archive.namelist():
+                with archive.open(name) as stream:
+                    for line in stream:
+                        if line.strip():
+                            yield json.loads(line)
+        open_ids = {r['releaseId'] for r in rows('hostedRuns')
+                    if r.get('status') == 'open' and r.get('releaseId')}
+        return sorted({r['retentionId'] for r in rows('hostedReleases')
+                       if r.get('retentionId') and
+                       (r.get('status') == 'active' or r.get('_id') in open_ids)})
+
+
+PIN_FILES = ('pin.json', 'artifact', 'environment.tar')
+
+
+def check_pin(identity, files):
+    pin = json.load(files['pin.json'])
+    if not isinstance(pin, dict) or pin.get('id') != identity or not DIGEST.fullmatch(pin.get('artifact', '')):
+        raise ValueError('invalid retention identity')
+    for name, digest in [('artifact', pin['artifact'][7:]), ('environment.tar', pin.get('imageHash'))]:
+        if hashlib.file_digest(files[name], 'sha256').hexdigest() != digest:
+            raise ValueError('corrupt retention payload')
+
+
+def archive_retention(tar, store, expected):
+    root = store / 'retention'
+    held = set()
+    skipped = 0
+    if root.is_symlink():
+        raise ValueError('unexpected retention symlink')
+    for pin in sorted(root.iterdir()) if root.exists() else ():
+        # Keep immutable files open across concurrent retirement. Validate the
+        # whole pin before adding any member to avoid partial archive entries.
+        with ExitStack() as stack:
+            try:
+                if pin.is_symlink() or not re.fullmatch('[a-f0-9]{64}', pin.name):
+                    raise ValueError('invalid retention entry')
+                files = {}
+                for name in PIN_FILES:
+                    fd = os.open(pin / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    files[name] = stack.enter_context(os.fdopen(fd, 'rb'))
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise ValueError('invalid retention file')
+                check_pin(pin.name, files)
+            except (OSError, ValueError, TypeError):
+                if pin.name in expected:
+                    raise
+                skipped += 1
+                continue
+            for name, source in files.items():
+                source.seek(0)
+                info = tar.gettarinfo(arcname=f'retention/{pin.name}/{name}', fileobj=source)
+                tar.addfile(info, source if info.isfile() else None)
+            held.add(pin.name)
+    if set(expected) - held:
+        raise ValueError('snapshot references missing retention pins')
+    return {'retention_inventory': inventory_digest(held), 'retention_skipped': skipped}
+
+
+def inventory_digest(ids):
+    return hashlib.sha256(json.dumps(sorted(ids)).encode()).hexdigest()
+
+
+def verify_retention(tar, expected, inventory):
+    # Platform recovery separately checks runtime identity and loads the image.
+    if json.load(tar.extractfile('retention-ids.json')) != expected:
+        raise ValueError('retention references differ from snapshot')
+    held = set()
+    for member in tar:
+        if not member.name.startswith('retention/') or not member.name.endswith('/pin.json'):
+            continue
+        base = member.name.removesuffix('/pin.json')
+        identity = base.removeprefix('retention/')
+        with ExitStack() as stack:
+            files = {name: stack.enter_context(tar.extractfile(f'{base}/{name}')) for name in PIN_FILES}
+            check_pin(identity, files)
+        held.add(identity)
+    if set(expected) - held:
+        raise ValueError('missing archived retention pins')
+    if inventory_digest(held) != inventory:
+        raise ValueError('retention inventory differs from backup')
 
 
 def read_regular(path):
@@ -240,6 +329,11 @@ def main():
                 tar.add(work / 'agent-source.bundle', arcname='agent-source/repo.bundle')
             if metrics.get('agent_artifacts') in ('bundled', 'incomplete'):
                 tar.add(work / 'agent-artifacts', arcname='agent-artifacts')
+            if a.agent_artifacts:
+                expected = retention_references(a.zip)
+                metrics.update(archive_retention(tar, a.agent_artifacts, expected))
+                (work / 'retention-ids.json').write_text(json.dumps(expected))
+                tar.add(work / 'retention-ids.json', arcname='retention-ids.json')
             if a.capture_runtime:
                 tar.add(runtime, arcname='runtime')
                 # Only files named by the service, never state directories,
@@ -248,6 +342,9 @@ def main():
                     path = Path(name)
                     if path.is_file() and path.suffix in {'.env', '.json', '.yaml', '.yml', '.toml'}:
                         tar.add(path, arcname='runtime/files' + name)
+        if a.agent_artifacts:
+            with tarfile.open(work / 'recovery.tar') as archive:
+                verify_retention(archive, expected, metrics['retention_inventory'])
         with a.zip.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         metrics.update(deployment=a.deployment, export_ts=a.export_ts,

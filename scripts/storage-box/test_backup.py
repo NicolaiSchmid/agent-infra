@@ -119,6 +119,34 @@ def put_bundle(store, data, agent='hello', commit='1' * 40, reported=True):
 
 
 class AgentArtifactsTest(unittest.TestCase):
+    def test_retention_requires_the_snapshot_pins_and_ignores_staging(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            export = root / 'export.zip'
+            write_export(export, releases=[{'status': 'active', 'retentionId': 'a' * 64},
+                                           {'status': 'retired', 'retentionId': 'b' * 64}])
+            expected = backup.retention_references(export)
+            self.assertEqual(expected, ['a' * 64])
+            (root / 'retention-staging' / expected[0]).mkdir(parents=True)
+            with tarfile.open(root / 'archive.tar', 'w') as tar:
+                with self.assertRaisesRegex(ValueError, 'missing retention'):
+                    backup.archive_retention(tar, root, expected)
+                self.assertEqual(tar.getnames(), [])
+
+
+    def test_retired_pin_damage_is_reported_without_partial_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pin = root / 'retention' / ('a' * 64)
+            pin.mkdir(parents=True)
+            (pin / 'pin.json').write_text('{}')
+            (pin / 'artifact').write_bytes(b'old')
+            with tarfile.open(root / 'snapshot.tar', 'w') as tar:
+                self.assertEqual(backup.archive_retention(tar, root, [])['retention_skipped'], 1)
+                self.assertEqual(tar.getnames(), [])
+                with self.assertRaises(FileNotFoundError):
+                    backup.archive_retention(tar, root, [pin.name])
+
     def test_referenced_digests_follow_june_rule(self):
         a, b, c = ('sha256:' + x * 64 for x in 'abc')
         with tempfile.TemporaryDirectory() as d:
@@ -203,6 +231,8 @@ class AgentArtifactsTest(unittest.TestCase):
             (Path(d) / 'good.json').write_text(json.dumps({'completed_at': now, 'agent_artifact_missing': []}))
             (Path(d) / 'gap.json').write_text(json.dumps({'completed_at': now, 'agent_artifact_missing': ['sha256:' + 'e' * 64]}))
             run = lambda *names: subprocess.run([sys.executable, str(health), d, *names], capture_output=True).returncode
+            (Path(d) / 'pins.json').write_text(json.dumps({'completed_at': now, 'retention_skipped': 1}))
+            self.assertEqual(run('pins'), 2)
             self.assertEqual(run('good'), 0)
             self.assertEqual(run('good', 'gap'), 2)
             self.assertEqual(run('gap', 'absent'), 3)
@@ -216,6 +246,13 @@ class AgentArtifactsTest(unittest.TestCase):
             store = root / 'store'
             digest = put_bundle(store, b'bundle of an open run')
             put_bundle(store, b'unreferenced', commit='3' * 40)
+            pin = store / 'retention' / ('a' * 64)
+            pin.mkdir(parents=True)
+            (pin / 'pin.json').write_text(json.dumps({
+                'id': pin.name, 'artifact': digest,
+                'imageHash': hashlib.sha256(b'image archive').hexdigest()}))
+            (pin / 'artifact').write_bytes(b'bundle of an open run')
+            (pin / 'environment.tar').write_bytes(b'image archive')
             secrets = root / 'secrets'
             secrets.mkdir()
             for name in ('convex-demo.env', 'convex-demo-admin-key'):
@@ -225,7 +262,8 @@ class AgentArtifactsTest(unittest.TestCase):
             for name in ('flake.lock', 'hosts/black/convex/compose.yaml', 'hosts/black/convex/deployments.nix'):
                 (config / name).write_text('fixture')
             export = root / 'export.zip'
-            write_export(export, runs=[{'status': 'open', 'artifact': digest}])
+            write_export(export, releases=[{'_id': 'r', 'status': 'retired', 'retentionId': pin.name}],
+                         runs=[{'status': 'open', 'artifact': digest, 'releaseId': 'r'}])
             extracted = root / 'extracted'
             def borg(command, **kwargs):
                 shutil.copytree(kwargs['cwd'], extracted)
@@ -240,11 +278,26 @@ class AgentArtifactsTest(unittest.TestCase):
             self.assertIn('referenced bundles verified', result.stdout)
             with tarfile.open(extracted / 'recovery.tar') as tar:
                 bundles = [n for n in tar.getnames() if n.startswith('agent-artifacts/objects/') and tar.getmember(n).isfile()]
+            with tarfile.open(extracted / 'recovery.tar') as tar:
+                with self.assertRaisesRegex(ValueError, 'inventory differs'):
+                    backup.verify_retention(tar, [pin.name], backup.inventory_digest([pin.name, 'b' * 64]))
             self.assertEqual(bundles, [f'agent-artifacts/objects/sha256/{digest[7:9]}/{digest[7:]}'])
             # A tampered bundle in the archive fails the drill.
             work = root / 'tampered'
             with tarfile.open(extracted / 'recovery.tar') as tar:
                 tar.extractall(work, filter='data')
+            self.assertEqual(json.loads((work / 'retention-ids.json').read_text()), [pin.name])
+            restored = work / 'retention' / pin.name
+            for name in ('pin.json', 'artifact', 'environment.tar'):
+                self.assertEqual((restored / name).read_bytes(), (pin / name).read_bytes())
+            (restored / 'environment.tar').write_bytes(b'truncated')
+            with tarfile.open(root / 'damaged.tar', 'w') as tar:
+                tar.add(restored, arcname='retention/' + pin.name)
+                tar.add(work / 'retention-ids.json', arcname='retention-ids.json')
+            with tarfile.open(root / 'damaged.tar') as tar:
+                with self.assertRaisesRegex(ValueError, 'corrupt retention payload'):
+                    backup.verify_retention(tar, [pin.name], backup.inventory_digest([pin.name]))
+            (restored / 'environment.tar').write_bytes(b'image archive')
             (work / bundles[0]).write_bytes(b'tampered')
             with tarfile.open(extracted / 'recovery.tar', 'w') as tar:
                 for item in sorted(work.iterdir()):

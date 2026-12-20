@@ -116,7 +116,8 @@
     unitConfig.AssertPathExists = "${toolchain}/scripts/agent-source.ts";
     serviceConfig = {
       User = "agent-source";
-      Group = "agent-source";
+      # Both units own the same StateDirectory. Staged pins must stay runner-readable.
+      Group = "agent-artifacts";
       LoadCredential = [
         "source-key:/root/agent-source/${name}-source.key"
         "builder-key:/root/agent-source/${name}-builder.key"
@@ -142,12 +143,14 @@
     "agent-source-${name}" = lib.recursiveUpdate (common name) {
       description = "Agent source API and builder (${name})";
       wantedBy = lib.optionals instance.enable ["multi-user.target"];
-      # Only so that docker0's address exists; the builder never uses Docker.
+      # Retention archives and restores the pinned Docker image.
       after = ["docker.service"];
       requires = ["docker.service"];
       # Come back with dockerd, like the hosted runner.
       partOf = ["docker.service"];
+      path = (common name).path ++ [pkgs.docker];
       serviceConfig = {
+        SupplementaryGroups = ["docker"];
         ExecStartPre = prepare name;
         ExecStart = run "serve" name instance;
         RuntimeDirectory = "agent-source-${name}";
