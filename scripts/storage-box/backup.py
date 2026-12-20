@@ -89,6 +89,43 @@ def referenced_digests(export):
     return sorted(digests)
 
 
+def retention_references(export):
+    """Match June's retentionReferences, including retired releases with open runs."""
+    with zipfile.ZipFile(export) as archive:
+        def rows(table):
+            name = table + '/documents.jsonl'
+            if name in archive.namelist():
+                with archive.open(name) as stream:
+                    for line in stream:
+                        if line.strip():
+                            yield json.loads(line)
+        open_ids = {r['releaseId'] for r in rows('hostedRuns')
+                    if r.get('status') == 'open' and r.get('releaseId')}
+        return sorted({r['retentionId'] for r in rows('hostedReleases')
+                       if r.get('retentionId') and
+                       (r.get('status') == 'active' or r.get('_id') in open_ids)})
+
+
+def archive_retention(tar, store, expected):
+    # Pins become visible by atomic rename. Never archive staging or deleted pins.
+    root = store / 'retention'
+    held = set()
+    if root.is_symlink():
+        raise ValueError('unexpected retention symlink')
+    if root.exists():
+        for pin in sorted(root.iterdir()):
+            if pin.is_symlink() or not re.fullmatch('[a-f0-9]{64}', pin.name):
+                raise ValueError('invalid retention entry')
+            for name in ('pin.json', 'artifact', 'environment.tar'):
+                path = pin / name
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    raise ValueError('invalid retention file')
+                tar.add(path, arcname=f'retention/{pin.name}/{name}', recursive=False)
+            held.add(pin.name)
+    if set(expected) - held:
+        raise ValueError('snapshot references missing retention pins')
+
+
 def read_regular(path):
     """Reads a regular file without following a symlink."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -240,6 +277,11 @@ def main():
                 tar.add(work / 'agent-source.bundle', arcname='agent-source/repo.bundle')
             if metrics.get('agent_artifacts') in ('bundled', 'incomplete'):
                 tar.add(work / 'agent-artifacts', arcname='agent-artifacts')
+            if a.agent_artifacts:
+                expected = retention_references(a.zip)
+                archive_retention(tar, a.agent_artifacts, expected)
+                (work / 'retention-ids.json').write_text(json.dumps(expected))
+                tar.add(work / 'retention-ids.json', arcname='retention-ids.json')
             if a.capture_runtime:
                 tar.add(runtime, arcname='runtime')
                 # Only files named by the service, never state directories,

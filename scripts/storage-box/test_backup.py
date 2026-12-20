@@ -119,6 +119,21 @@ def put_bundle(store, data, agent='hello', commit='1' * 40, reported=True):
 
 
 class AgentArtifactsTest(unittest.TestCase):
+    def test_retention_requires_the_snapshot_pins_and_ignores_staging(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            export = root / 'export.zip'
+            write_export(export, releases=[{'status': 'active', 'retentionId': 'a' * 64},
+                                           {'status': 'retired', 'retentionId': 'b' * 64}])
+            expected = backup.retention_references(export)
+            self.assertEqual(expected, ['a' * 64])
+            (root / 'retention-staging' / expected[0]).mkdir(parents=True)
+            with tarfile.open(root / 'archive.tar', 'w') as tar:
+                with self.assertRaisesRegex(ValueError, 'missing retention'):
+                    backup.archive_retention(tar, root, expected)
+                self.assertEqual(tar.getnames(), [])
+
+
     def test_referenced_digests_follow_june_rule(self):
         a, b, c = ('sha256:' + x * 64 for x in 'abc')
         with tempfile.TemporaryDirectory() as d:
@@ -216,6 +231,11 @@ class AgentArtifactsTest(unittest.TestCase):
             store = root / 'store'
             digest = put_bundle(store, b'bundle of an open run')
             put_bundle(store, b'unreferenced', commit='3' * 40)
+            pin = store / 'retention' / ('a' * 64)
+            pin.mkdir(parents=True)
+            (pin / 'pin.json').write_text('{}')
+            (pin / 'artifact').write_bytes(b'bundle of an open run')
+            (pin / 'environment.tar').write_bytes(b'image archive')
             secrets = root / 'secrets'
             secrets.mkdir()
             for name in ('convex-demo.env', 'convex-demo-admin-key'):
@@ -225,7 +245,8 @@ class AgentArtifactsTest(unittest.TestCase):
             for name in ('flake.lock', 'hosts/black/convex/compose.yaml', 'hosts/black/convex/deployments.nix'):
                 (config / name).write_text('fixture')
             export = root / 'export.zip'
-            write_export(export, runs=[{'status': 'open', 'artifact': digest}])
+            write_export(export, releases=[{'_id': 'r', 'status': 'retired', 'retentionId': pin.name}],
+                         runs=[{'status': 'open', 'artifact': digest, 'releaseId': 'r'}])
             extracted = root / 'extracted'
             def borg(command, **kwargs):
                 shutil.copytree(kwargs['cwd'], extracted)
@@ -245,6 +266,10 @@ class AgentArtifactsTest(unittest.TestCase):
             work = root / 'tampered'
             with tarfile.open(extracted / 'recovery.tar') as tar:
                 tar.extractall(work, filter='data')
+            self.assertEqual(json.loads((work / 'retention-ids.json').read_text()), [pin.name])
+            restored = work / 'retention' / pin.name
+            for name in ('pin.json', 'artifact', 'environment.tar'):
+                self.assertEqual((restored / name).read_bytes(), (pin / name).read_bytes())
             (work / bundles[0]).write_bytes(b'tampered')
             with tarfile.open(extracted / 'recovery.tar', 'w') as tar:
                 for item in sorted(work.iterdir()):
