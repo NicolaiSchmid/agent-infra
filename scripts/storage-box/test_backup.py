@@ -263,6 +263,9 @@ class AgentArtifactsTest(unittest.TestCase):
             self.assertIn('referenced bundles verified', result.stdout)
             with tarfile.open(extracted / 'recovery.tar') as tar:
                 bundles = [n for n in tar.getnames() if n.startswith('agent-artifacts/objects/') and tar.getmember(n).isfile()]
+            with tarfile.open(extracted / 'recovery.tar') as tar:
+                with self.assertRaisesRegex(ValueError, 'inventory differs'):
+                    backup.verify_retention(tar, [pin.name], backup.inventory_digest([pin.name, 'b' * 64]))
             self.assertEqual(bundles, [f'agent-artifacts/objects/sha256/{digest[7:9]}/{digest[7:]}'])
             # A tampered bundle in the archive fails the drill.
             work = root / 'tampered'
@@ -278,7 +281,7 @@ class AgentArtifactsTest(unittest.TestCase):
                 tar.add(work / 'retention-ids.json', arcname='retention-ids.json')
             with tarfile.open(root / 'damaged.tar') as tar:
                 with self.assertRaisesRegex(ValueError, 'corrupt retention payload'):
-                    backup.verify_retention(tar, [pin.name])
+                    backup.verify_retention(tar, [pin.name], backup.inventory_digest([pin.name]))
             (restored / 'environment.tar').write_bytes(b'image archive')
             (work / bundles[0]).write_bytes(b'tampered')
             with tarfile.open(extracted / 'recovery.tar', 'w') as tar:

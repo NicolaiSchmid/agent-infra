@@ -124,9 +124,14 @@ def archive_retention(tar, store, expected):
             held.add(pin.name)
     if set(expected) - held:
         raise ValueError('snapshot references missing retention pins')
+    return inventory_digest(held)
 
 
-def verify_retention(tar, expected):
+def inventory_digest(ids):
+    return hashlib.sha256(json.dumps(sorted(ids)).encode()).hexdigest()
+
+
+def verify_retention(tar, expected, inventory):
     # Platform recovery separately checks runtime identity and loads the image.
     if json.load(tar.extractfile('retention-ids.json')) != expected:
         raise ValueError('retention references differ from snapshot')
@@ -145,6 +150,8 @@ def verify_retention(tar, expected):
         held.add(pin['id'])
     if set(expected) - held:
         raise ValueError('missing archived retention pins')
+    if inventory_digest(held) != inventory:
+        raise ValueError('retention inventory differs from backup')
 
 
 def read_regular(path):
@@ -300,7 +307,7 @@ def main():
                 tar.add(work / 'agent-artifacts', arcname='agent-artifacts')
             if a.agent_artifacts:
                 expected = retention_references(a.zip)
-                archive_retention(tar, a.agent_artifacts, expected)
+                metrics['retention_inventory'] = archive_retention(tar, a.agent_artifacts, expected)
                 (work / 'retention-ids.json').write_text(json.dumps(expected))
                 tar.add(work / 'retention-ids.json', arcname='retention-ids.json')
             if a.capture_runtime:
@@ -313,8 +320,7 @@ def main():
                         tar.add(path, arcname='runtime/files' + name)
         if a.agent_artifacts:
             with tarfile.open(work / 'recovery.tar') as archive:
-                verify_retention(archive, expected)
-            metrics['retention_verified'] = True
+                verify_retention(archive, expected, metrics['retention_inventory'])
         with a.zip.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         metrics.update(deployment=a.deployment, export_ts=a.export_ts,
