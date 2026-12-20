@@ -116,7 +116,8 @@
     unitConfig.AssertPathExists = "${toolchain}/scripts/agent-source.ts";
     serviceConfig = {
       User = "agent-source";
-      Group = "agent-source";
+      # Both units own the same StateDirectory. Staged pins must stay runner-readable.
+      Group = "agent-artifacts";
       LoadCredential = [
         "source-key:/root/agent-source/${name}-source.key"
         "builder-key:/root/agent-source/${name}-builder.key"
@@ -149,8 +150,6 @@
       partOf = ["docker.service"];
       path = (common name).path ++ [pkgs.docker];
       serviceConfig = {
-        # Retention clears setgid on staging directories. Keep pins runner-readable.
-        Group = "agent-artifacts";
         SupplementaryGroups = ["docker"];
         ExecStartPre = prepare name;
         ExecStart = run "serve" name instance;

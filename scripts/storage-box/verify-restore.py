@@ -30,7 +30,11 @@ with tarfile.open(root / 'recovery.tar') as t:
     spec.loader.exec_module(backup)
     referenced = backup.referenced_digests(root / 'export.zip')
     expected = backup.retention_references(root / 'export.zip')
-    if expected or 'retention-ids.json' in names or 'retention_inventory' in manifest:
+    if expected and 'retention_inventory' not in manifest:
+        raise ValueError('snapshot requires retention pins absent from this legacy backup')
+    if manifest.get('retention_skipped'):
+        print('WARNING: some unreferenced retention pins could not be archived')
+    if 'retention-ids.json' in names or 'retention_inventory' in manifest:
         backup.verify_retention(t, expected, manifest['retention_inventory'])
     if 'agent_artifacts' in manifest:
         held = manifest['agent_artifact_digests']

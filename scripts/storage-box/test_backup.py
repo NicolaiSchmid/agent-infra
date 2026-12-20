@@ -134,6 +134,19 @@ class AgentArtifactsTest(unittest.TestCase):
                 self.assertEqual(tar.getnames(), [])
 
 
+    def test_retired_pin_damage_is_reported_without_partial_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pin = root / 'retention' / ('a' * 64)
+            pin.mkdir(parents=True)
+            (pin / 'pin.json').write_text('{}')
+            (pin / 'artifact').write_bytes(b'old')
+            with tarfile.open(root / 'snapshot.tar', 'w') as tar:
+                self.assertEqual(backup.archive_retention(tar, root, [])['retention_skipped'], 1)
+                self.assertEqual(tar.getnames(), [])
+                with self.assertRaises(FileNotFoundError):
+                    backup.archive_retention(tar, root, [pin.name])
+
     def test_referenced_digests_follow_june_rule(self):
         a, b, c = ('sha256:' + x * 64 for x in 'abc')
         with tempfile.TemporaryDirectory() as d:
@@ -218,6 +231,8 @@ class AgentArtifactsTest(unittest.TestCase):
             (Path(d) / 'good.json').write_text(json.dumps({'completed_at': now, 'agent_artifact_missing': []}))
             (Path(d) / 'gap.json').write_text(json.dumps({'completed_at': now, 'agent_artifact_missing': ['sha256:' + 'e' * 64]}))
             run = lambda *names: subprocess.run([sys.executable, str(health), d, *names], capture_output=True).returncode
+            (Path(d) / 'pins.json').write_text(json.dumps({'completed_at': now, 'retention_skipped': 1}))
+            self.assertEqual(run('pins'), 2)
             self.assertEqual(run('good'), 0)
             self.assertEqual(run('good', 'gap'), 2)
             self.assertEqual(run('gap', 'absent'), 3)
