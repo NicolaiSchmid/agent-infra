@@ -82,8 +82,10 @@ permissions fails there, not on black. Result on 2026-12-21:
 
 1. Merge, then switch black. The switch starts
    `convex-june-prod-read-only-key` and `convex-modus-gateway-prod-read-only-key`
-   (each writes its key once, then checks it on every start) and restarts
-   both pollers with the new credential.
+   (each writes its key once) and restarts both pollers with the new
+   credential. Each poller checks, as root before every start, automatic
+   restarts included, that its file holds a read-only key; a full key in
+   it stops the poller instead of loading it.
 2. Check, on black:
    `systemctl status convex-june-prod-read-only-key convex-function-logs-june-prod`
    and the same for `modus-gateway-prod`; the journal of each poller shows

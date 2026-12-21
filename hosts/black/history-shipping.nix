@@ -190,6 +190,11 @@
     flakeIgnore = ["E501"];
   } (builtins.readFile ./convex/read-only-key.py);
   readOnlyKeyFile = name: "${stateDir}/secrets/convex-${name}-read-only-key";
+  envFile = name: "${stateDir}/secrets/convex-${name}.env";
+  # On every start of the poller, automatic restarts included: the file
+  # holds a read-only key this instance secret issued, never a full one
+  # copied over it. Root ("+"): the files are root's.
+  checkReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --check ${name} ${envFile name} ${readOnlyKeyFile name}";
 
   pollerService = name: {
     "convex-${name}-read-only-key" = {
@@ -201,16 +206,15 @@
         RemainAfterExit = true;
         UMask = "0077";
       };
+      # Mints only; the poller checks the key on each of its own starts
+      # (checkReadOnlyKey). Before the poller, since systemd loads its
+      # credential before any ExecStartPre runs.
       script = ''
-        env=${stateDir}/secrets/convex-${name}.env
         file=${readOnlyKeyFile name}
         if [ ! -s "$file" ]; then
-          ${readOnlyKey}/bin/convex-read-only-key ${name} "$env" > "$file.tmp"
+          ${readOnlyKey}/bin/convex-read-only-key ${name} ${envFile name} > "$file.tmp"
           mv "$file.tmp" "$file"
         fi
-        # Every start: the file holds a read-only key this instance secret
-        # issued, never a full one copied over it.
-        ${readOnlyKey}/bin/convex-read-only-key --check ${name} "$env" "$file"
       '';
     };
     "convex-function-logs-${name}" = {
@@ -220,6 +224,7 @@
       requires = ["convex-${name}-read-only-key.service"];
       serviceConfig = {
         ExecStart = "${poller}/bin/convex-function-logs ${name} http://127.0.0.1:${toString deployments.${name}.cloudPort} http://127.0.0.1:${toString ports.vectorIngest}/";
+        ExecStartPre = checkReadOnlyKey name;
         LoadCredential = "admin-key:${readOnlyKeyFile name}";
         # Only a kill by the memory limit counts towards skipping a backlog
         # (metrics/convex-function-logs.py); restarts and errors do not.
