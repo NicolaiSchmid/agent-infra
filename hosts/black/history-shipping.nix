@@ -14,9 +14,14 @@
 # Logs: Vector reads the journal, every Docker container's log file, and the
 # function logs of June's and the gateway's production Convex backends,
 # which a small poller per deployment (metrics/convex-function-logs.py) takes
-# from the backend's log stream with its admin key. The keys stay on black:
-# systemd hands each poller its key as a credential, and the poller sends it
-# only to its backend on loopback. Logs can carry client content; they go
+# from the backend's log stream with a read-only admin key, minted once per
+# deployment from its instance secret (convex/read-only-key.py): the backend
+# refuses that key every deploy, write, mutation, action, import, new export
+# and environment change, so a compromised poller cannot change a deployment.
+# It can still read what a read-only key reads (data, environment variables,
+# existing exports; runbooks/convex-scoped-keys.md). The keys stay on black:
+# each poller gets a checked copy of its key in its runtime directory, and
+# sends it only to its backend on loopback. Logs can carry client content; they go
 # only to the history host (a § 203 provider), never to the public metrics
 # endpoint.
 #
@@ -177,14 +182,54 @@
     echo $((n + 1)) > "$f"
   '';
 
+  # Read-only admin keys (convex/read-only-key.py), root's 0600 files beside
+  # the full ones (convex.nix). Only the instance secret is needed, not the
+  # running backend, so a deployment's reload never has to mint it.
+  readOnlyKey = pkgs.writers.writePython3Bin "convex-read-only-key" {
+    libraries = [pkgs.python3Packages.cryptography];
+    flakeIgnore = ["E501"];
+  } (builtins.readFile ./convex/read-only-key.py);
+  readOnlyKeyFile = name: "${stateDir}/secrets/convex-${name}-read-only-key";
+  envFile = name: "${stateDir}/secrets/convex-${name}.env";
+  # On every start of the poller, automatic restarts included, root ("+",
+  # the instance secret is root's) reads the key file once, checks that it
+  # is a read-only key this instance secret issued, never a full one copied
+  # over it, and hands exactly those bytes to the poller in its runtime
+  # directory. Not LoadCredential: systemd loads a credential again for each
+  # command, so a check in ExecStartPre would not cover what ExecStart gets.
+  pollerKey = name: "/run/convex-function-logs-${name}/admin-key";
+  installReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --install ${name} ${envFile name} ${readOnlyKeyFile name} ${pollerKey name}";
+
   pollerService = name: {
+    "convex-${name}-read-only-key" = {
+      description = "Read-only admin key for Convex ${name}'s log poller";
+      after = ["convex-provision.service"];
+      wants = ["convex-provision.service"];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        UMask = "0077";
+      };
+      # Mints only; the poller checks the key on each of its own starts
+      # (installReadOnlyKey).
+      script = ''
+        file=${readOnlyKeyFile name}
+        if [ ! -s "$file" ]; then
+          ${readOnlyKey}/bin/convex-read-only-key ${name} ${envFile name} > "$file.tmp"
+          mv "$file.tmp" "$file"
+        fi
+      '';
+    };
     "convex-function-logs-${name}" = {
       description = "Ship ${name}'s Convex function logs to the history host";
       wantedBy = ["multi-user.target"];
-      after = ["convex-${name}.service" "vector.service"];
+      after = ["convex-${name}.service" "vector.service" "convex-${name}-read-only-key.service"];
+      requires = ["convex-${name}-read-only-key.service"];
       serviceConfig = {
         ExecStart = "${poller}/bin/convex-function-logs ${name} http://127.0.0.1:${toString deployments.${name}.cloudPort} http://127.0.0.1:${toString ports.vectorIngest}/";
-        LoadCredential = "admin-key:${stateDir}/secrets/convex-${name}-admin-key";
+        ExecStartPre = installReadOnlyKey name;
+        RuntimeDirectory = "convex-function-logs-${name}";
+        RuntimeDirectoryMode = "0700";
         # Only a kill by the memory limit counts towards skipping a backlog
         # (metrics/convex-function-logs.py); restarts and errors do not.
         ExecStopPost = "${countOom}";
