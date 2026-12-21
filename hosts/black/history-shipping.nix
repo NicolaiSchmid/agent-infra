@@ -234,8 +234,10 @@
   '';
   failureAlert = alertUnit "Report to June that function-log unit %i failed" ''
     ${lock}
-    # A retry after the unit already recovered reports nothing.
-    systemctl is-failed --quiet "$1" || exit 0
+    # A retry after the unit already recovered reports nothing. A failed
+    # query fails this unit (set -e), which retries it.
+    state=$(systemctl show -P ActiveState "$1")
+    [ "$state" = failed ] || exit 0
     echo "<2>Function-log unit $1 failed; Convex function logs no longer reach the history host. See runbooks/convex-scoped-keys.md" >&2
     # Stamp first: a firing June took but did not confirm (a lost response)
     # still gets its resolved; a resolved June never opened changes nothing.
@@ -249,7 +251,9 @@
     # Only a poller that is running, or finishing the start whose
     # ExecStartPost asked for this, has recovered. Stopped, failed again or
     # in an automatic restart: the stamp stays for its next successful start.
-    case "$(systemctl show -P ActiveState "$1")/$(systemctl show -P SubState "$1")" in
+    active=$(systemctl show -P ActiveState "$1")
+    sub=$(systemctl show -P SubState "$1")
+    case "$active/$sub" in
       active/* | activating/start-post) ;;
       *) exit 0 ;;
     esac
