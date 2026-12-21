@@ -191,10 +191,11 @@
   } (builtins.readFile ./convex/read-only-key.py);
   readOnlyKeyFile = name: "${stateDir}/secrets/convex-${name}-read-only-key";
   envFile = name: "${stateDir}/secrets/convex-${name}.env";
-  # On every start of the poller, automatic restarts included: the file
-  # holds a read-only key this instance secret issued, never a full one
-  # copied over it. Root ("+"): the files are root's.
-  checkReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --check ${name} ${envFile name} ${readOnlyKeyFile name}";
+  # On every start of the poller, automatic restarts included: the
+  # credential systemd loaded for this start (%d, before any ExecStartPre)
+  # is a read-only key this instance secret issued, never a full one copied
+  # over the file. Root ("+"): the instance secret is root's.
+  checkReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --check ${name} ${envFile name} %d/admin-key";
 
   pollerService = name: {
     "convex-${name}-read-only-key" = {

@@ -78,6 +78,18 @@ permissions fails there, not on black. Result on 2026-12-21:
   secret, or a Convex cron that reads the usage, would remove the full key
   from this hourly job; both need a June change.
 
+## After an instance-secret rotation
+
+Rotating `INSTANCE_SECRET` invalidates every key of that deployment,
+the read-only one included: the poller's check then refuses it and the
+poller stays stopped. Like the full key (written by `convex-<name>`
+only when absent), the read-only key is replaced by hand:
+
+```sh
+rm /var/lib/client-data/secrets/convex-<name>-read-only-key
+systemctl restart convex-<name>-read-only-key convex-function-logs-<name>
+```
+
 ## Rollout (not done; needs a black switch)
 
 1. Merge, then switch black. The switch starts
