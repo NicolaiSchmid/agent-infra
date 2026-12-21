@@ -20,8 +20,8 @@
 # and environment change, so a compromised poller cannot change a deployment.
 # It can still read what a read-only key reads (data, environment variables,
 # existing exports; runbooks/convex-scoped-keys.md). The keys stay on black:
-# systemd hands each poller its key as a credential, and the poller sends it
-# only to its backend on loopback. Logs can carry client content; they go
+# each poller gets a checked copy of its key in its runtime directory, and
+# sends it only to its backend on loopback. Logs can carry client content; they go
 # only to the history host (a § 203 provider), never to the public metrics
 # endpoint.
 #
@@ -191,11 +191,14 @@
   } (builtins.readFile ./convex/read-only-key.py);
   readOnlyKeyFile = name: "${stateDir}/secrets/convex-${name}-read-only-key";
   envFile = name: "${stateDir}/secrets/convex-${name}.env";
-  # On every start of the poller, automatic restarts included: the
-  # credential systemd loaded for this start (%d, before any ExecStartPre)
+  # On every start of the poller, automatic restarts included, root ("+",
+  # the instance secret is root's) reads the key file once, checks that it
   # is a read-only key this instance secret issued, never a full one copied
-  # over the file. Root ("+"): the instance secret is root's.
-  checkReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --check ${name} ${envFile name} %d/admin-key";
+  # over it, and hands exactly those bytes to the poller in its runtime
+  # directory. Not LoadCredential: systemd loads a credential again for each
+  # command, so a check in ExecStartPre would not cover what ExecStart gets.
+  pollerKey = name: "/run/convex-function-logs-${name}/admin-key";
+  installReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --install ${name} ${envFile name} ${readOnlyKeyFile name} ${pollerKey name}";
 
   pollerService = name: {
     "convex-${name}-read-only-key" = {
@@ -208,8 +211,7 @@
         UMask = "0077";
       };
       # Mints only; the poller checks the key on each of its own starts
-      # (checkReadOnlyKey). Before the poller, since systemd loads its
-      # credential before any ExecStartPre runs.
+      # (installReadOnlyKey).
       script = ''
         file=${readOnlyKeyFile name}
         if [ ! -s "$file" ]; then
@@ -225,8 +227,9 @@
       requires = ["convex-${name}-read-only-key.service"];
       serviceConfig = {
         ExecStart = "${poller}/bin/convex-function-logs ${name} http://127.0.0.1:${toString deployments.${name}.cloudPort} http://127.0.0.1:${toString ports.vectorIngest}/";
-        ExecStartPre = checkReadOnlyKey name;
-        LoadCredential = "admin-key:${readOnlyKeyFile name}";
+        ExecStartPre = installReadOnlyKey name;
+        RuntimeDirectory = "convex-function-logs-${name}";
+        RuntimeDirectoryMode = "0700";
         # Only a kill by the memory limit counts towards skipping a backlog
         # (metrics/convex-function-logs.py); restarts and errors do not.
         ExecStopPost = "${countOom}";

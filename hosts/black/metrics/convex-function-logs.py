@@ -17,8 +17,9 @@ per backend), so an outage longer than that ring loses the oldest.
 
 The key is a read-only admin key (convex/read-only-key.py, minted by
 history-shipping.nix): enough for the log stream, refused for any write. It
-comes from systemd's credential directory (LoadCredential) and is only ever
-sent to the backend on 127.0.0.1. It is never logged.
+is the copy history-shipping.nix checked and put in this service's runtime
+directory before the start, and is only ever sent to the backend on
+127.0.0.1. It is never logged.
 
 Usage: convex-function-logs <deployment> <backend url> <vector url>
 """
@@ -53,7 +54,7 @@ class BacklogTooLarge(Exception):
 
 
 def read_key() -> str:
-    path = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "admin-key")
+    path = os.path.join(os.environ["RUNTIME_DIRECTORY"], "admin-key")
     with open(path, encoding="utf-8") as f:
         return f.read().strip()
 
@@ -250,7 +251,7 @@ def main() -> None:
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 # A rotated key: exit, and systemd restarts the poller with
-                # the current credential.
+                # the key as checked again (history-shipping.nix).
                 print(f"{deployment}: backend refused the key ({error.code}); restarting to reload it", file=sys.stderr, flush=True)
                 sys.exit(1)
             print(f"{deployment}: poll failed ({failure(error)}), retrying in {backoff} s", file=sys.stderr, flush=True)

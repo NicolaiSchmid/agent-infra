@@ -54,6 +54,32 @@ class ReadOnlyKey(unittest.TestCase):
             self.assertEqual(key.main(["--check", "ro-test", env, full]), 1)
             self.assertEqual(key.main(["--check", "ro-test", env, ro]), 0)
 
+    def test_install_copies_only_a_checked_read_only_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = os.path.join(d, "convex.env")
+            with open(env, "w", encoding="utf-8") as f:
+                f.write(f"INSTANCE_SECRET={SECRET.hex()}\n")
+            src, run = os.path.join(d, "src"), os.path.join(d, "run")
+            os.mkdir(run)
+            dest = os.path.join(run, "admin-key")
+            minted = key.mint("ro-test", SECRET)
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(minted + "\n")
+            self.assertEqual(key.main(["--install", "ro-test", env, src, dest]), 0)
+            with open(dest, encoding="utf-8") as f:
+                self.assertEqual(f.read(), minted)
+            self.assertEqual(os.stat(dest).st_mode & 0o777, 0o400)
+            # A full key, garbage or an empty file: refused, the copy is
+            # left as it was and nothing else is written.
+            for content in (IMAGE_KEY, "garbage", ""):
+                with open(src, "w", encoding="utf-8") as f:
+                    f.write(content)
+                self.assertEqual(key.main(["--install", "ro-test", env, src, dest]), 1)
+                with open(dest, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), minted)
+                self.assertEqual(sorted(os.listdir(run)), ["admin-key"])
+            self.assertEqual(key.main(["--install", "ro-test", env, os.path.join(d, "missing"), dest]), 1)
+
     def test_varint_round_trip(self):
         for n in (0, 1, 127, 128, 300, 2 ** 40):
             self.assertEqual(key.read_varint(key.varint(n), 0), (n, len(key.varint(n))))

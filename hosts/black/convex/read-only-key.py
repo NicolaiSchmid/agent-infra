@@ -18,9 +18,13 @@ version byte 1 as associated data, formatted "<instance>|<hex>".
 
 Usage: convex-read-only-key <instance name> <env file with INSTANCE_SECRET>
        convex-read-only-key --check <instance name> <env file> <key file>
+       convex-read-only-key --install <instance name> <env file> <key file> <destination>
 
-The second form decrypts a key and prints whether it is read-only, so a key
-on disk can be checked without sending it anywhere. Neither form prints the
+--check decrypts a key and says whether it is read-only, so a key on disk
+can be checked without sending it anywhere. --install reads the key file
+once, checks those bytes and writes the same bytes to the destination,
+mode 0400, owned by the owner of the destination's directory: the copy a
+service reads is the copy that was checked. None prints a key or the
 instance secret.
 """
 
@@ -124,15 +128,52 @@ def instance_secret(env_file: str) -> bytes:
     raise ValueError(f"no INSTANCE_SECRET in {env_file}")
 
 
+def check(instance: str, env_file: str, key_file: str, key: str) -> bool:
+    try:
+        fields = inspect(instance, instance_secret(env_file), key)
+    except Exception as error:
+        # The reason's type only: a message could quote the key.
+        print(f"{key_file}: not a key this instance secret issued ({type(error).__name__})", file=sys.stderr)
+        return False
+    if not fields["read_only"] or fields["system"]:
+        print(f"{key_file}: not a read-only admin key", file=sys.stderr)
+        return False
+    print(f"{key_file}: read-only admin key for {instance}, issued {fields['issued_s']}")
+    return True
+
+
+def install(key: str, destination: str) -> None:
+    owner = os.stat(os.path.dirname(destination))
+    tmp = destination + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o400)
+    try:
+        os.write(fd, key.strip().encode())
+        os.fchown(fd, owner.st_uid, owner.st_gid)
+    finally:
+        os.close(fd)
+    os.replace(tmp, destination)
+
+
+def read_key(key_file: str) -> str | None:
+    try:
+        with open(key_file, encoding="utf-8") as f:
+            return f.read()
+    except OSError as error:
+        print(f"{key_file}: cannot read ({type(error).__name__})", file=sys.stderr)
+        return None
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--check"] and len(argv) == 4:
         instance, env_file, key_file = argv[1:]
-        with open(key_file, encoding="utf-8") as f:
-            fields = inspect(instance, instance_secret(env_file), f.read())
-        if not fields["read_only"] or fields["system"]:
-            print(f"{key_file}: not a read-only admin key", file=sys.stderr)
+        key = read_key(key_file)
+        return 0 if key is not None and check(instance, env_file, key_file, key) else 1
+    if argv[:1] == ["--install"] and len(argv) == 5:
+        instance, env_file, key_file, destination = argv[1:]
+        key = read_key(key_file)
+        if key is None or not check(instance, env_file, key_file, key):
             return 1
-        print(f"{key_file}: read-only admin key for {instance}, issued {fields['issued_s']}")
+        install(key, destination)
         return 0
     if len(argv) != 2:
         print(__doc__, file=sys.stderr)
