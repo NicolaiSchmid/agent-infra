@@ -52,6 +52,10 @@ expect 403 ro "snapshot import (ImportBackups)" -X POST "$url/api/import/start_u
 expect 200 ro "list environment variables" "$url/api/v1/list_environment_variables"
 expect 200 ro "download existing export" "$url/api/export/zip/$ts"
 expect 200 ro "system query" -X POST -H 'content-type: application/json' -d "$latest" "$url/api/query"
+# Convex answers 200 with an error in the body too: the query must succeed
+# and return the export made above.
+python3 -c 'import json,sys; b=json.load(open(sys.argv[1])); sys.exit(not (b.get("status") == "success" and str(b["value"]["start_ts"]) == sys.argv[2]))' "$work/body" "$ts" \
+  || { echo "FAIL ro system query did not return the export: $(head -c 200 "$work/body")"; failures=$((failures + 1)); }
 # A mutation through a read-only key answers 200 with an error body.
 expect 200 ro "run mutation (refused in body)" -X POST -H 'content-type: application/json' -d '{"path":"_system/frontend/clearTablePage","args":{},"format":"json"}' "$url/api/mutation"
 grep -q 'do not have permission' "$work/body" || { echo "FAIL ro mutation not refused: $(head -c 200 "$work/body")"; failures=$((failures + 1)); }
