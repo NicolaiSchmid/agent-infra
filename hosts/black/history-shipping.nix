@@ -205,10 +205,11 @@
   # limit hit) reports "firing"; June dedupes, writes the text and alerts its
   # operators. A failed key unit is covered too: the poller only wants it, so
   # its key check then fails every start until the limit. A stamp per unit,
-  # written once June accepted "firing", tells the poller's next start to
-  # report "resolved"; without one that sends nothing. Both reports of a
-  # unit hold its lock, so a recovery never checks the stamp while the
-  # firing is still on its way.
+  # written before the firing is sent (so a firing June took without
+  # confirming is resolved too), tells the poller's next start to report
+  # "resolved"; without one that sends nothing. Both reports of a unit hold
+  # its lock, so a recovery never checks the stamp while the firing is still
+  # on its way.
   alertStamps = "/var/lib/function-logs-alerts";
   alertUnit = description: script: {
     inherit description script;
@@ -236,8 +237,10 @@
     # A retry after the unit already recovered reports nothing.
     systemctl is-failed --quiet "$1" || exit 0
     echo "<2>Function-log unit $1 failed; Convex function logs no longer reach the history host. See runbooks/convex-scoped-keys.md" >&2
-    python3 ${../../scripts/june-alert.py} june-prod function-logs "$1" firing
+    # Stamp first: a firing June took but did not confirm (a lost response)
+    # still gets its resolved; a resolved June never opened changes nothing.
     touch "${alertStamps}/$1.firing"
+    python3 ${../../scripts/june-alert.py} june-prod function-logs "$1" firing
   '';
   recoveredAlert = alertUnit "Report to June that function-log unit %i recovered" ''
     ${lock}
