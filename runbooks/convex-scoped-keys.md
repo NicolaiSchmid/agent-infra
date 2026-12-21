@@ -87,8 +87,10 @@ June's operators get "Function-log shipping stopped: <unit>" (check
 `function-logs`, sent by `function-logs-failed@`, `history-shipping.nix`)
 when `convex-<name>-read-only-key` fails, or when
 `convex-function-logs-<name>` hits its start limit (ten starts in ten
-minutes) and stays failed. A failed poller stays stopped; nothing restarts
-it.
+minutes) and stays failed. A failed key unit leaves the poller inactive, so
+it comes as one alert, for the key unit. A failed poller stays stopped;
+nothing restarts it. A report June did not take is retried every minute
+while the unit stays failed.
 
 1. `systemctl status convex-function-logs-<name> convex-<name>-read-only-key`
    and `journalctl -u convex-function-logs-<name> -n 50`: "not a read-only
@@ -96,8 +98,10 @@ it.
    rotated instance secret, next section), or a crash.
 2. Fix the cause, then
    `systemctl reset-failed convex-function-logs-<name> && systemctl start convex-function-logs-<name>`.
-   The poller's next start (or the key unit's next success) reports the
-   alert resolved.
+   For a key unit failure, `systemctl restart convex-<name>-read-only-key`
+   first. Each unit's next successful start reports its alert resolved; a
+   poller started while the cause remains (a refused key) resolves and
+   fires again within about two minutes.
 
 ## After an instance-secret rotation
 
