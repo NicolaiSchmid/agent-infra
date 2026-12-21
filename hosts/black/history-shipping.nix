@@ -200,6 +200,67 @@
   pollerKey = name: "/run/convex-function-logs-${name}/admin-key";
   installReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --install ${name} ${envFile name} ${readOnlyKeyFile name} ${pollerKey name}";
 
+  # Black's alerts go to June's prod deployment (scripts/june-alert.py), for
+  # both pollers, as data-db.nix's do: a poller that stays failed (its start
+  # limit hit) reports "firing"; June dedupes, writes the text and alerts its
+  # operators. A failed key unit is covered too: the poller only wants it, so
+  # its key check then fails every start until the limit. A stamp per unit,
+  # written before the firing is sent (so a firing June took without
+  # confirming is resolved too), tells the poller's next start to report
+  # "resolved"; without one that sends nothing. Both reports of a unit hold
+  # its lock, so a recovery never checks the stamp while the firing is still
+  # on its way.
+  alertStamps = "/var/lib/function-logs-alerts";
+  alertUnit = description: script: {
+    inherit description script;
+    after = ["network-online.target"];
+    wants = ["network-online.target"];
+    path = [pkgs.python3 pkgs.coreutils config.systemd.package];
+    serviceConfig = {
+      Type = "oneshot";
+      UMask = "0077";
+      # A report June did not take is retried: a failed poller stays
+      # stopped, so nothing else would ever report it again.
+      Restart = "on-failure";
+      RestartSec = 60;
+    };
+    unitConfig.StartLimitIntervalSec = 0;
+    scriptArgs = "%i";
+  };
+  lock = ''
+    mkdir -p ${alertStamps}
+    exec 9>"${alertStamps}/$1.lock"
+    ${pkgs.util-linux}/bin/flock 9
+  '';
+  failureAlert = alertUnit "Report to June that function-log unit %i failed" ''
+    ${lock}
+    # A retry after the unit already recovered reports nothing. A failed
+    # query fails this unit (set -e), which retries it.
+    state=$(systemctl show -P ActiveState "$1")
+    [ "$state" = failed ] || exit 0
+    echo "<2>Function-log unit $1 failed; Convex function logs no longer reach the history host. See runbooks/convex-scoped-keys.md" >&2
+    # Stamp first: a firing June took but did not confirm (a lost response)
+    # still gets its resolved; a resolved June never opened changes nothing.
+    touch "${alertStamps}/$1.firing"
+    python3 ${../../scripts/june-alert.py} june-prod function-logs "$1" firing
+  '';
+  recoveredAlert = alertUnit "Report to June that function-log unit %i recovered" ''
+    ${lock}
+    stamp="${alertStamps}/$1.firing"
+    [ -e "$stamp" ] || exit 0
+    # Only a poller that is running, or finishing the start whose
+    # ExecStartPost asked for this, has recovered. Stopped, failed again or
+    # in an automatic restart: the stamp stays for its next successful start.
+    active=$(systemctl show -P ActiveState "$1")
+    sub=$(systemctl show -P SubState "$1")
+    case "$active/$sub" in
+      active/* | activating/start-post) ;;
+      *) exit 0 ;;
+    esac
+    python3 ${../../scripts/june-alert.py} june-prod function-logs "$1" resolved
+    rm -f "$stamp"
+  '';
+
   pollerService = name: {
     "convex-${name}-read-only-key" = {
       description = "Read-only admin key for Convex ${name}'s log poller";
@@ -224,8 +285,24 @@
       description = "Ship ${name}'s Convex function logs to the history host";
       wantedBy = ["multi-user.target"];
       after = ["convex-${name}.service" "vector.service" "convex-${name}-read-only-key.service"];
-      requires = ["convex-${name}-read-only-key.service"];
+      # Wants, not Requires: a failed key unit must fail the poller's own
+      # start (its key check), so the poller's alert covers it.
+      wants = ["convex-${name}-read-only-key.service"];
+      unitConfig = {
+        # Fires once the poller stays failed: RestartMode=direct keeps its
+        # automatic restarts out of the failed state, so only the start limit
+        # (ten starts in ten minutes, a refused key or a crash loop at the 10 s
+        # RestartSec) ends in it. Then it stays stopped until an operator
+        # starts it (runbooks/convex-scoped-keys.md).
+        StartLimitIntervalSec = 600;
+        StartLimitBurst = 10;
+        OnFailure = ["function-logs-failed@%n.service"];
+      };
       serviceConfig = {
+        # A start that got its checked key resolves an open alert of this
+        # unit; "-": a failed report never stops the poller.
+        ExecStartPost = "-+${config.systemd.package}/bin/systemctl start --no-block function-logs-recovered@%n.service";
+        RestartMode = "direct";
         ExecStart = "${poller}/bin/convex-function-logs ${name} http://127.0.0.1:${toString deployments.${name}.cloudPort} http://127.0.0.1:${toString ports.vectorIngest}/";
         ExecStartPre = installReadOnlyKey name;
         RuntimeDirectory = "convex-function-logs-${name}";
@@ -569,6 +646,9 @@ in {
           ExecStart = "${config.systemd.package}/bin/systemctl try-restart vmagent-history.service";
         };
       };
+
+      "function-logs-failed@" = failureAlert;
+      "function-logs-recovered@" = recoveredAlert;
     }
     // lib.mergeAttrsList (map pollerService shipped);
 
