@@ -32,7 +32,9 @@ class ValidateTest(unittest.TestCase):
                      ['june-prod', 'executor-db', 'executor-db-june-dev-health.service', 'firing'],
                      ['june-prod', 'executor-db', 'executor-db-june-prod-backup.service', 'resolved'],
                      ['june-prod', 'data-db', 'data-db-june-dev-health.service', 'firing'],
-                     ['june-prod', 'data-db', 'data-db-june-prod-backup.service', 'resolved']):
+                     ['june-prod', 'data-db', 'data-db-june-prod-backup.service', 'resolved'],
+                     ['june-prod', 'function-logs', 'convex-function-logs-june-prod.service', 'firing'],
+                     ['june-prod', 'function-logs', 'convex-modus-gateway-prod-read-only-key.service', 'resolved']):
             with self.subTest(args=args):
                 self.assertEqual(june_alert.validate(args), tuple(args))
 
@@ -50,7 +52,11 @@ class ValidateTest(unittest.TestCase):
                      ['june-prod', 'executor-db', 'hosted-runner-june-prod.service', 'firing'],
                      ['june-prod', 'data-db', 'data-db-june-prod.service', 'firing'],
                      ['june-prod', 'data-db', 'executor-db-june-prod-health.service', 'firing'],
-                     ['june-prod', 'executor-db', 'data-db-june-prod-health.service', 'firing']):
+                     ['june-prod', 'executor-db', 'data-db-june-prod-health.service', 'firing'],
+                     ['june-prod', 'function-logs', 'convex-june-prod.service', 'firing'],
+                     ['june-prod', 'function-logs', 'convex-function-logs.service', 'firing'],
+                     ['june-prod', 'function-logs', 'data-db-june-prod-health.service', 'firing'],
+                     ['june-prod', 'data-db', 'convex-function-logs-june-prod.service', 'firing']):
             with self.subTest(args=args):
                 with self.assertRaises(SystemExit):
                     june_alert.validate(args)

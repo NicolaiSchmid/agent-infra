@@ -81,6 +81,24 @@ the key format or the permissions fails there, not on black. Result on
   secret, or a Convex cron that reads the usage, would remove the full key
   from this hourly job; both need a June change.
 
+## When the function-log alert fires
+
+June's operators get "Function-log shipping stopped: <unit>" (check
+`function-logs`, sent by `function-logs-failed@`, `history-shipping.nix`)
+when `convex-<name>-read-only-key` fails, or when
+`convex-function-logs-<name>` hits its start limit (ten starts in ten
+minutes) and stays failed. A failed poller stays stopped; nothing restarts
+it.
+
+1. `systemctl status convex-function-logs-<name> convex-<name>-read-only-key`
+   and `journalctl -u convex-function-logs-<name> -n 50`: "not a read-only
+   admin key" (a full key in the file), "backend refused the key" (a
+   rotated instance secret, next section), or a crash.
+2. Fix the cause, then
+   `systemctl reset-failed convex-function-logs-<name> && systemctl start convex-function-logs-<name>`.
+   The poller's next start (or the key unit's next success) reports the
+   alert resolved.
+
 ## After an instance-secret rotation
 
 Rotating `INSTANCE_SECRET` invalidates every key of that deployment,
