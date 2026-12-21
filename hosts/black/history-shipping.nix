@@ -246,9 +246,13 @@
     ${lock}
     stamp="${alertStamps}/$1.firing"
     [ -e "$stamp" ] || exit 0
-    # A retry that comes after the unit failed again reports nothing; its
-    # firing stands.
-    ! systemctl is-failed --quiet "$1" || exit 0
+    # Only a poller that is running, or finishing the start whose
+    # ExecStartPost asked for this, has recovered. Stopped, failed again or
+    # in an automatic restart: the stamp stays for its next successful start.
+    case "$(systemctl show -P ActiveState "$1")/$(systemctl show -P SubState "$1")" in
+      active/* | activating/start-post) ;;
+      *) exit 0 ;;
+    esac
     python3 ${../../scripts/june-alert.py} june-prod function-logs "$1" resolved
     rm -f "$stamp"
   '';
