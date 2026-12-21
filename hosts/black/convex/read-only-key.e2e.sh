@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Starts the pinned Convex image (convex/compose.yaml) with a throwaway
+# Starts a Convex image (default: convex/compose.yaml's; CI passes every
+# image black runs, deployments.nix overrides included) with a throwaway
 # instance secret, mints a read-only key (read-only-key.py) and checks what
 # the backend lets it do: the log stream the pollers read is allowed, writes
 # and new exports are refused, and the reads a read-only key keeps
@@ -8,7 +9,8 @@
 # with `cryptography`. No real key or secret is involved.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-image=$(sed -n 's/^ *image: *\(ghcr.io\/convex\/convex-backend.*\)/\1/p' "$here/compose.yaml")
+image=${1:-$(sed -n 's/^ *image: *\(ghcr.io\/convex\/convex-backend.*\)/\1/p' "$here/compose.yaml")}
+echo "image: $image"
 work=$(mktemp -d)
 name=convex-read-only-key-e2e-$$
 port=${PORT:-38211}

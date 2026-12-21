@@ -63,11 +63,14 @@ jobs:
           python3 scripts/hosted-runner-runbook.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/june-alert.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/admin-access-log -p 'test_*.py'
-      - name: Test the read-only Convex key against the pinned image
-        # Python with cryptography from the flake's nixpkgs, as on black.
+      - name: Test the read-only Convex key against every backend image black runs
+        # Python with cryptography from the flake's nixpkgs, as on black. The
+        # images: the template's and each deployments.nix override.
         run: |
+          images=$(nix eval --json --impure --expr 'let t = builtins.head (builtins.match ".*image: *([^\n]*convex-backend[^\n]*).*" (builtins.readFile ./hosts/black/convex/compose.yaml)); in [t] ++ map (d: d.image) (builtins.filter (d: d ? image) (builtins.attrValues (import ./hosts/black/convex/deployments.nix).deployments))' | jq -r 'unique[]')
+          echo "$images"
           nix shell --impure --expr 'let f = builtins.getFlake (toString ./.); in f.inputs.nixpkgs.legacyPackages.x86_64-linux.python3.withPackages (p: [p.cryptography])' -c sh -c \
-            'PYTHONDONTWRITEBYTECODE=1 python3 hosts/black/convex/read-only-key.test.py && hosts/black/convex/read-only-key.e2e.sh'
+            'PYTHONDONTWRITEBYTECODE=1 python3 hosts/black/convex/read-only-key.test.py && for image in '"$(echo $images)"'; do hosts/black/convex/read-only-key.e2e.sh "$image" || exit 1; done'
       - name: Test Hovod initialization and secret handling
         run: PYTHONDONTWRITEBYTECODE=1 python3 hosts/forge/hovod/security.test.py
       - name: Test Hovod tailnet gateway

@@ -20,10 +20,13 @@ the image's convex-backend revision (`crates/keybroker/src/operations.rs`):
 view environment variables, logs, metrics, integrations, data, backups and
 the audit log, download backups, run internal and test queries.
 
-`hosts/black/convex/read-only-key.e2e.sh` runs the pinned image with a
-throwaway secret and checks what a minted key may do; CI runs it on every
-pull request, so an image bump that changes the key format or the
-permissions fails there, not on black. Result on 2026-12-21:
+`hosts/black/convex/read-only-key.e2e.sh` runs a backend image with a
+throwaway secret and checks what a minted key may do. CI runs it on every
+pull request against every image black runs (the template's in
+`convex/compose.yaml` and each override in `convex/deployments.nix`, today
+June's patched build of the same revision), so an image bump that changes
+the key format or the permissions fails there, not on black. Result on
+2026-12-21, the same for both images:
 
 | Request | Full key | Read-only key |
 |---|---|---|
