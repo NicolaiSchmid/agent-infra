@@ -201,12 +201,14 @@
   installReadOnlyKey = name: "+${readOnlyKey}/bin/convex-read-only-key --install ${name} ${envFile name} ${readOnlyKeyFile name} ${pollerKey name}";
 
   # Black's alerts go to June's prod deployment (scripts/june-alert.py), for
-  # both pollers, as data-db.nix's do: a failed key unit, or a poller that
-  # stays failed (its start limit hit), reports "firing"; June dedupes,
-  # writes the text and alerts its operators. A stamp per unit, written once
-  # June accepted "firing", tells the unit's next successful start to report
-  # "resolved"; without one that sends nothing. A failed key unit leaves the
-  # poller inactive (dependency), not failed, so only the key unit reports.
+  # both pollers, as data-db.nix's do: a poller that stays failed (its start
+  # limit hit) reports "firing"; June dedupes, writes the text and alerts its
+  # operators. A failed key unit is covered too: the poller only wants it, so
+  # its key check then fails every start until the limit. A stamp per unit,
+  # written once June accepted "firing", tells the poller's next start to
+  # report "resolved"; without one that sends nothing. Both reports of a
+  # unit hold its lock, so a recovery never checks the stamp while the
+  # firing is still on its way.
   alertStamps = "/var/lib/function-logs-alerts";
   alertUnit = description: script: {
     inherit description script;
@@ -224,15 +226,21 @@
     unitConfig.StartLimitIntervalSec = 0;
     scriptArgs = "%i";
   };
+  lock = ''
+    mkdir -p ${alertStamps}
+    exec 9>"${alertStamps}/$1.lock"
+    ${pkgs.util-linux}/bin/flock 9
+  '';
   failureAlert = alertUnit "Report to June that function-log unit %i failed" ''
+    ${lock}
     # A retry after the unit already recovered reports nothing.
     systemctl is-failed --quiet "$1" || exit 0
     echo "<2>Function-log unit $1 failed; Convex function logs no longer reach the history host. See runbooks/convex-scoped-keys.md" >&2
     python3 ${../../scripts/june-alert.py} june-prod function-logs "$1" firing
-    mkdir -p ${alertStamps}
     touch "${alertStamps}/$1.firing"
   '';
   recoveredAlert = alertUnit "Report to June that function-log unit %i recovered" ''
+    ${lock}
     stamp="${alertStamps}/$1.firing"
     [ -e "$stamp" ] || exit 0
     # A retry that comes after the unit failed again reports nothing; its
@@ -247,14 +255,10 @@
       description = "Read-only admin key for Convex ${name}'s log poller";
       after = ["convex-provision.service"];
       wants = ["convex-provision.service"];
-      # Not OnSuccess: with RemainAfterExit the unit stays active, and
-      # OnSuccess fires only when it goes inactive.
-      unitConfig.OnFailure = ["function-logs-failed@%n.service"];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         UMask = "0077";
-        ExecStartPost = "-${config.systemd.package}/bin/systemctl start --no-block function-logs-recovered@%n.service";
       };
       # Mints only; the poller checks the key on each of its own starts
       # (installReadOnlyKey).
@@ -270,7 +274,9 @@
       description = "Ship ${name}'s Convex function logs to the history host";
       wantedBy = ["multi-user.target"];
       after = ["convex-${name}.service" "vector.service" "convex-${name}-read-only-key.service"];
-      requires = ["convex-${name}-read-only-key.service"];
+      # Wants, not Requires: a failed key unit must fail the poller's own
+      # start (its key check), so the poller's alert covers it.
+      wants = ["convex-${name}-read-only-key.service"];
       unitConfig = {
         # Fires once the poller stays failed: RestartMode=direct keeps its
         # automatic restarts out of the failed state, so only the start limit

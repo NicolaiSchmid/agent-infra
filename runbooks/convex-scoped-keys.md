@@ -83,25 +83,26 @@ the key format or the permissions fails there, not on black. Result on
 
 ## When the function-log alert fires
 
-June's operators get "Function-log shipping stopped: <unit>" (check
-`function-logs`, sent by `function-logs-failed@`, `history-shipping.nix`)
-when `convex-<name>-read-only-key` fails, or when
-`convex-function-logs-<name>` hits its start limit (ten starts in ten
-minutes) and stays failed. A failed key unit leaves the poller inactive, so
-it comes as one alert, for the key unit. A failed poller stays stopped;
-nothing restarts it. A report June did not take is retried every minute
-while the unit stays failed.
+June's operators get "Function-log shipping stopped:
+convex-function-logs-<name>.service" (check `function-logs`, sent by
+`function-logs-failed@`, `history-shipping.nix`) when the poller hits its
+start limit (ten starts in ten minutes) and stays failed. A failed
+`convex-<name>-read-only-key` shows up the same way: the poller's key
+check then fails on every start. A failed poller stays stopped; nothing
+restarts it. A report June did not take is retried every minute while the
+poller stays failed.
 
 1. `systemctl status convex-function-logs-<name> convex-<name>-read-only-key`
    and `journalctl -u convex-function-logs-<name> -n 50`: "not a read-only
-   admin key" (a full key in the file), "backend refused the key" (a
-   rotated instance secret, next section), or a crash.
-2. Fix the cause, then
+   admin key" (a full key in the file), "cannot read" (no key: see the key
+   unit), "backend refused the key" (a rotated instance secret, next
+   section), or a crash.
+2. Fix the cause (for the key unit, `systemctl restart
+   convex-<name>-read-only-key`), then
    `systemctl reset-failed convex-function-logs-<name> && systemctl start convex-function-logs-<name>`.
-   For a key unit failure, `systemctl restart convex-<name>-read-only-key`
-   first. Each unit's next successful start reports its alert resolved; a
-   poller started while the cause remains (a refused key) resolves and
-   fires again within about two minutes.
+   The poller's next start reports the alert resolved; started while the
+   cause remains (a refused key), it resolves and fires again within about
+   two minutes.
 
 ## After an instance-secret rotation
 
