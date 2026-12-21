@@ -113,7 +113,10 @@ only when absent), the read-only key is replaced by hand:
 
 ```sh
 rm /var/lib/client-data/secrets/convex-<name>-read-only-key
-systemctl restart convex-<name>-read-only-key convex-function-logs-<name>
+systemctl restart convex-<name>-read-only-key
+# Clears the poller's start limit, which its refused starts may have hit.
+systemctl reset-failed convex-function-logs-<name>
+systemctl restart convex-function-logs-<name>
 ```
 
 ## Rollout (not done; needs a black switch)
