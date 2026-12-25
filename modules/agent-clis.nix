@@ -4,25 +4,25 @@
   nixpkgs.overlays = [
     (final: prev: {
       claude-code = prev.claude-code.overrideAttrs (_old: {
-        version = "2.1.346";
+        version = "2.1.358";
         src = final.fetchurl {
-          url = "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64/claude";
-          hash = "sha256-t2377RtzdRpUhbuNROoVMlhUkJrIIBCncUO2IQwiDQY=";
+          url = "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude";
+          hash = "sha256-tIZ0Brv0BT5ifUZqRt3gi1CZYuTwzSQN7vwI7UQGF9U=";
         };
       });
 
       codex = final.stdenvNoCC.mkDerivation rec {
         pname = "codex";
-        version = "0.177.3";
+        version = "0.180.0";
 
         src = final.fetchurl {
           url = "https://github.com/openai/codex/releases/download/rust-v${version}/codex-x86_64-unknown-linux-musl.tar.gz";
-          hash = "sha256-vZg/KgUlzvc2KH6G7Mx0G1GGclLuqJHswpZ61sg+GRo=";
+          hash = "sha256-XnHQFKeY8VTwv1afeztYC2UG3cOYH62+jHlHybuOoAg=";
         };
 
         codeModeHostSrc = final.fetchurl {
           url = "https://github.com/openai/codex/releases/download/rust-v${version}/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz";
-          hash = "sha256-86BtbLsJN5anuwXk/Vv0mDD09PfBrRNwvz1qGRMlEs4=";
+          hash = "sha256-LejEbKGAlGIB4E4My9rcWVyFm5WkUwMQrge55qljbJg=";
         };
 
         nativeBuildInputs = [final.makeWrapper];

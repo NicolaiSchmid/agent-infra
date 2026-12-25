@@ -8,7 +8,7 @@
   t3 = import ../../modules/t3-runtime.nix {
     inherit pkgs;
     baseDir = "/srv/agents-state/t3code";
-    version = "0.1.17-nightly.20261217.6373";
+    version = "0.1.18-nightly.20261225.6787";
   };
 in {
   systemd.services.t3code = {
