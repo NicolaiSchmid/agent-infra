@@ -25,6 +25,10 @@
       linux-x64 = "sha256-y03f9ux1B0uMwxwwIWmremCfORKmWDnRry+5PHpH3rY=";
       darwin-arm64 = "sha256-uCznTo6I6wbv+cgOa82gxT2qeBKAhvBueMhVWwx9FJY=";
     };
+    "0.1.18-nightly.20261225.6787" = {
+      linux-x64 = "sha256-Web/IEg7hEyy+A8c8a0K11iMobiriM4BEs18JES9qto=";
+      darwin-arm64 = "sha256-LLOpfar60JCXSEoe5UmpfIynUL+8t2znc1CqalW8RWs=";
+    };
   };
   unpack = release: pkgs.runCommand "t3-runtime-${release}-${platform}" {
     nativeBuildInputs = [pkgs.gnutar pkgs.gzip];
