@@ -229,7 +229,8 @@ timestamp>` scheme fails the run. Each run fails closed:
 3. It lists again. An archive gone that it did not delete (a writer-side delete
    meanwhile) stops the run before the baseline moves; otherwise the survivors
    become the next baseline.
-4. It compacts, which is what frees the deleted archives' data on the Storage Box,
+4. It compacts (`--threshold 0`, every segment with freed space, not only those
+   past Borg's default 10 %), which is what frees the deleted archives' data on the Storage Box,
    except in dry-run mode and until an earlier real run has set a baseline
    (`armed`; a dry run never does), and only after one more listing still matches
    the baseline. Unguarded is only the moment between that listing and
