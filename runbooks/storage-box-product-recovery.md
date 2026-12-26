@@ -57,8 +57,8 @@ The bootstrap writer key is forced to append-only Borg under
 Other pre-existing account keys were preserved. The final subaccount key must be
 restricted to its exact repository, and the Atlas parent-account bootstrap key
 must be removed after provisioning so retention authority remains on the Mac.
-(Since 2026-11-19, scheduled retention runs on Forge with its own restricted key; see
-[Retention](#retention-30-days).)
+(Scheduled retention has its own restricted key, since 2026-12-26 on the history
+host; see [Retention](#retention-30-days).)
 Black received only the writer key/passphrase, decrypted from SOPS with its host
 identity, in root-only runtime files. No host rebuild or product restart occurred.
 
@@ -183,101 +183,120 @@ That copy is reported as over-age. This replaces the earlier manual 14 daily /
 of `--keep-daily 30`, which counts days with a backup: missed days would have kept
 june-prod's data about 39 days.
 
-Where it runs: **Forge**, as the root launchd daemon `product-backup-retention`
-(`hosts/forge/product-backup-retention.nix`, daily 12:15, log
-`/var/log/product-backup-retention.log`, state and receipt
-`/var/lib/product-backup-retention/`). It never runs on Black: Black's writer key
-stays append-only and Black holds no prune or compact authority or timer. Atlas
-is excluded too: it is the agent workstation, and parent-account access was
-deliberately revoked there. Forge is always on, and its retention key and Borg
-passphrase are root-only (`0400`) SOPS secrets in
-`secrets/product-backup-retention.yaml`. That file is encrypted only to the operator
-age key and Forge's SSH host key, **never to Black**. The `nschmid10049` account
-(T3 Code, GitHub runners) cannot read those secrets without the account's sudo
-password. That password is the remaining boundary, and the retention key can delete
-the whole repository, so treat Forge root as backup-deletion authority.
+Where it runs: **the history host**, an IONOS SE VPS on the tailnet, as the
+systemd timer `storage-box-retention` (nunc-immo/compose-services
+`nixos/hosts/history/storage-box-retention/`, daily 12:15 UTC, `Persistent`;
+log `journalctl -u storage-box-retention`, state and receipt
+`/var/lib/storage-box-retention/`; host side in that folder's README,
+"Storage Box retention"). It moved there from Forge on 2026-12-26 (Nicolai
+Schmid: running it on a Mac is an anti-pattern); the Forge job was never
+activated. It never runs on Black: Black's writer key stays append-only and
+Black holds no prune or compact authority or timer. Atlas is excluded too: it
+is the agent workstation, and parent-account access was deliberately revoked
+there. On the history host the retention key and the Borg passphrase are
+root-only pushed secrets (`/var/lib/secrets/storage-box-retention/`), whose
+only other copies are the Vaultwarden items `fleet/storage-box-retention/ssh-key`
+and `fleet/storage-box-retention/passphrase` (the note
+`storage-box-retention recovery note` holds the public key and its
+`authorized_keys` line). The key can delete the whole repository, so treat
+root on the history host as backup-deletion authority.
 
 The retention key is a separate SSH key on the parent account. Its forced command
 is exact-repository but **not** append-only:
-`command="borg-1.4 serve --restrict-to-repository /home/product-backup/repo",restrict ssh-ed25519 … product-backup-retention@forge`.
+`command="borg-1.4 serve --restrict-to-repository /home/product-backup/repo",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDQf4giR4FRoMHkENiYtulRStfp0DIxxY6gLLWSwJjf2 storage-box-retention@history`.
 
-Each run (`scripts/storage-box/retention.py`) fails closed:
+Each run (`retention.py` in that folder) chooses the archives itself and deletes
+exactly those with `borg delete`: every archive older than 30 days, checkpoints of
+interrupted backups included, except the newest complete archive of each current
+series (`current` in the job, mirroring `hosts/black/convex/deployments.nix` and the
+executor and data database instances; the flake check `storage-box-retention-series`
+fails when they drift). Borg's own `prune --keep-within 30d --keep-last 1` is not
+used: Borg counts `--keep-last` only among archives `--keep-within` did not keep,
+so it would keep an expired archive beside recent ones. Series come from the
+repository, so a retired deployment (for example `modus-dev`/`modus-prod`) is deleted
+entirely once its archives pass 30 days; an archive outside the `NAME-<export
+timestamp>` scheme fails the run. Each run fails closed:
 
-1. It lists the archives and compares them with the survivors from the previous run.
-   Any archive that disappeared without this job pruning it (for example a
-   logical delete through the append-only writer) stops the run before any prune
-   or compact. Compacting would make such a deletion permanent. Investigate and
-   recover from Borg transaction history first.
-2. It prunes each series `NAME-<export timestamp>` with
-   `--glob-archives 'NAME-[0-9]*' --keep-within 30d`. Current deployments
-   (`hosts/black/convex/deployments.nix`) also get `--keep-last 1`. It derives
-   series from the repository, so a retired deployment (for example
-   `modus-dev`/`modus-prod`) is deleted entirely once its archives pass 30 days. An
-   archive outside that naming scheme fails the run. Prune only marks archives
-   deleted; the compaction in step 3 is what frees their data on the Storage Box.
-3. It records the survivors as the next baseline. It then compacts, except in
-   dry-run mode and on the first run without a baseline.
-4. It writes `last-run.json` (pruned names, survivor count, compaction, and
-   survivors older than 30 days).
+1. It lists every archive and compares the listing with the baseline of the previous
+   run. An archive that disappeared without this job deleting it (for example a
+   logical delete through the append-only writer) stops the run before any delete
+   or compact: compacting would make such a deletion permanent. Investigate and
+   recover from Borg transaction history first. A missing archive that is past the
+   30 days by now counts as deleted (by a run that failed partway, or due anyway),
+   so a transient failure does not block later runs.
+2. On a real run it records the listing as the baseline, then deletes. A dry run
+   only prints "Would delete" lines.
+3. It lists again. An archive gone that it did not delete (a writer-side delete
+   meanwhile) stops the run before the baseline moves; otherwise the survivors
+   become the next baseline.
+4. It compacts (`--threshold 0`, every segment with freed space, not only those
+   past Borg's default 10 %), which is what frees the deleted archives' data on the Storage Box,
+   except in dry-run mode and until an earlier real run has set a baseline
+   (`armed`; a dry run never does), and only after one more listing still matches
+   the baseline. Unguarded is only the moment between that listing and
+   `borg compact` taking the repository lock.
+5. It writes `last-run.json` (deleted names, survivor count, compaction, survivors
+   older than 30 days, and in a dry run what it would delete).
 
-Failure exits non-zero and logs; nothing else is sent. Alerts never go through
-Pushover (decided 2026-11-24; the unused Pushover option and
-`scripts/storage-box/alert.py` were removed). Black reports to June; whether
-Forge's retention failure reaches June too is open. Until then, or an external
-monitor reads the receipt, check the log after deployment and weekly.
-Missed runs (Forge at the FileVault screen after a reboot) only delay pruning and
-are not reported.
+Alerts never go through Pushover (decided 2026-11-24). Every run, a killed
+one too, writes node exporter textfile metrics on the history host
+(`storage_box_retention_{last_run_timestamp_seconds,last_exit_code,last_success_timestamp_seconds,dry_run}`).
+Black's hostnet collector reads them with the history host's other metrics
+(`hosts/black/metrics/otelcol-hostnet.yaml`, `deployment="history"`), and the
+june status pager pages P2 when the last success is older than 26 hours, the
+last run failed, the job is still a dry run, or the metrics are missing
+(june `apps/status/src/core/backup-retention.ts`). No June key lives on the
+history host. A run missed while the history host waits for its disk
+passphrase after a reboot follows the unlock.
+
+Memory: the job's unit has `MemoryMax=512M`. The borg client keeps only the
+chunk index; `borg compact` runs inside `borg serve` on the Storage Box. On
+2026-12-26 the repository held 269 archives, 31 GB in 12,708 unique chunks,
+and `borg info` building a fresh cache peaked at 85 MB resident.
 
 Only june-prod holds customer (Kanzlei) data (see below). Its bootstrap archives
-from 2026-11-04 are the oldest and are deleted on the first real run after
-2026-12-04.
+from 2026-11-04 are the oldest and are deleted on the first real run.
 
-### Activate (operator, from the Mac)
+### Activate
 
-The Mac holds maintenance access and the operator SOPS key. Never paste the key or
-passphrase into chat or command arguments.
+Done so far (2026-12-26): the key was generated on Atlas, stored in
+Vaultwarden (private key, passphrase copied from Black's runtime secret,
+recovery note) and the local copy deleted; the job is deployed on the history
+host as a dry run. Authorizing the key on the Storage Box needs the parent
+account's maintenance access, which only the Mac holds (the Vaultwarden item
+`modus-storage-backup` is not accepted for password login). From the Mac:
 
 ```bash
 umask 077; d=$(mktemp -d)
-ssh-keygen -t ed25519 -N '' -C product-backup-retention@forge -f "$d/retention"
-# Authorize it with the exact-repository, non-append-only forced command (port 23).
 scp -P 23 u710483@u710483.your-storagebox.de:.ssh/authorized_keys "$d/authorized_keys"
 cp "$d/authorized_keys" "$d/authorized_keys.before"
-printf 'command="borg-1.4 serve --restrict-to-repository /home/product-backup/repo",restrict %s\n' \
-  "$(cat "$d/retention.pub")" >> "$d/authorized_keys"
+printf '%s\n' 'command="borg-1.4 serve --restrict-to-repository /home/product-backup/repo",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDQf4giR4FRoMHkENiYtulRStfp0DIxxY6gLLWSwJjf2 storage-box-retention@history' >> "$d/authorized_keys"
 diff "$d/authorized_keys.before" "$d/authorized_keys"   # exactly one added line
 scp -P 23 "$d/authorized_keys" u710483@u710483.your-storagebox.de:.ssh/authorized_keys
-# Restriction check: a sibling path must fail with "Repository path not allowed".
-BORG_RSH="ssh -i $d/retention -o IdentitiesOnly=yes" borg list --remote-path=borg-1.4 \
-  ssh://u710483@u710483.your-storagebox.de:23/./product-backup/test-repo; echo "exit $?"
-# Encrypt key + existing passphrase to the operator and Forge only (not Black).
-cd path/to/agent-infra   # your checkout, on the PR branch
-{ echo 'product-backup-retention:'; echo '  ssh-key: |'; sed 's/^/    /' "$d/retention"
-  printf '  passphrase: '; sops -d --extract '["product-backup"]["passphrase"]' secrets/product-backup.yaml | jq -Rs .
-} > "$d/plain.yaml"
-sops --encrypt --input-type yaml --output-type yaml \
-  --age age1numtshsamwmzmz4crn50hkrm3rysp4t026d6w6wt75x027vv8eaqmkvtfr,age1hzmltzdv2auelnsuy9r95sjt0674srenfgptz0uj023pqjxr7pjs96uqgx \
-  "$d/plain.yaml" > secrets/product-backup-retention.yaml
 rm -rf "$d"
 ```
 
-`age1numt…` is the operator recipient already on `secrets/product-backup.yaml`, and
-`age1hzml…` is `ssh-to-age` of Forge's `/etc/ssh/ssh_host_ed25519_key.pub`.
-`age1qevku…` (Black) is deliberately absent. Commit the encrypted file and set
-`services.productBackupRetention.enable = true` (still `dryRun = true`) in
-`hosts/forge/configuration.nix`. After CI and merge, switch Forge and run once:
+Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
+already done once; repeat after a reinstall):
 
 ```bash
-ssh -t nschmid10049@forge "sudo /run/current-system/sw/bin/darwin-rebuild switch --flake github:NicolaiSchmid/agent-infra/<rev>#forge"
-ssh -t nschmid10049@forge "sudo launchctl kickstart system/org.nixos.product-backup-retention; sleep 120; sudo tail -n 120 /var/log/product-backup-retention.log; sudo cat /var/lib/product-backup-retention/last-run.json"
+# Restriction check: a sibling path must fail with "Repository path not allowed".
+ssh root@history 'BORG_REPO=ssh://u710483@u710483.your-storagebox.de:23/./product-backup/test-repo storage-box-borg borg list'; echo "exit $?"
+# The real repository answers.
+ssh root@history 'storage-box-borg borg list --last 3'
+# Dry run on the real repository.
+ssh root@history 'systemctl start storage-box-retention; journalctl -u storage-box-retention -n 200 --no-pager; cat /var/lib/storage-box-retention/last-run.json'
 ```
 
-Review the "Would prune" lines. Then set `dryRun = false`, merge, and switch again.
-The first real run prunes but defers compaction because it has no baseline yet. Later
-runs compact after the deletion check. Record the first real run in the acceptance
-evidence. To pause, set `enable = false`. To prune by hand, use the same
-credentials from the Mac with the command in step 2 above, and `borg compact` only
-after the same check.
+Review the "Would delete" lines. Then set `dryRun = false` in
+`nixos/hosts/history/storage-box-retention/default.nix` by pull request; the
+fleet deploys it. The first real run deletes but defers compaction because it
+has no baseline yet. Later runs compact after the deletion check. Record the
+first real run in the acceptance evidence. To pause, remove the timer from
+the module. To delete by hand, run the same unit (`systemctl start
+storage-box-retention`); `storage-box-borg borg <command>` on the history host
+runs any Borg command with the job's key, and `borg compact` only after the
+same check.
 
 ### Other copies of product data
 

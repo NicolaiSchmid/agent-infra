@@ -89,7 +89,6 @@
         ./hosts/forge/hovod.nix
         ./hosts/forge/lawn-media-worker.nix
         ./hosts/forge/prometheus-vm.nix
-        ./hosts/forge/product-backup-retention.nix
       ];
     };
 
@@ -102,6 +101,31 @@
       '';
       black = self.nixosConfigurations.black.config.system.build.toplevel;
       atlas = self.nixosConfigurations.atlas.config.system.build.toplevel;
+      # The Storage Box retention job on the history host keeps the newest
+      # archive of every series black still writes. Its list (`current` in
+      # nunc-immo/compose-services nixos/hosts/history/storage-box-retention)
+      # cannot import this repository, so a deployment or database instance
+      # added or removed here fails this check until both lists change
+      # (runbooks/storage-box-product-recovery.md, "Retention").
+      storage-box-retention-series = let
+        current =
+          builtins.attrNames (import ./hosts/black/convex/deployments.nix).deployments
+          ++ map (n: "executor-db-${n}") (builtins.attrNames (import ./hosts/black/executor-db/instances.nix).instances)
+          ++ map (n: "data-db-${n}") (builtins.attrNames (import ./hosts/black/data-db/instances.nix).instances);
+        expected = [
+          "june-dev"
+          "june-prod"
+          "modus-gateway-dev"
+          "modus-gateway-prod"
+          "executor-db-june-dev"
+          "executor-db-june-prod"
+          "data-db-june-dev"
+          "data-db-june-prod"
+        ];
+      in
+        assert pkgs.lib.assertMsg (pkgs.lib.sort (a: b: a < b) current == pkgs.lib.sort (a: b: a < b) expected)
+        "black's backup series changed: update `current` in compose-services nixos/hosts/history/storage-box-retention, then `expected` here";
+          pkgs.runCommand "storage-box-retention-series" {} "touch $out";
     };
 
     packages.${system} = {

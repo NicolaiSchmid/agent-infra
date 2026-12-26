@@ -1,5 +1,9 @@
 # Storage Box 30-day retention — 2026-11-19
 
+Since 2026-12-26 the Storage Box job runs on the history host instead of Forge, which
+never activated it ([Retention](storage-box-product-recovery.md#retention-30-days)).
+The record below is unchanged.
+
 Decision (Nicolai Schmid, 2026-11-19): nothing older than 30 days, in both the
 off-host Borg repository `product-backup/repo` (`--keep-within 30d`, plus
 `--keep-last 1` for current deployments) and Black's local Garage copy, pruned

@@ -1,6 +1,7 @@
 # The account is the parent login; its Black writer key has an exact-repository
-# append-only forced command. Retention authority (prune/compact) lives on Forge
-# (hosts/forge/product-backup-retention.nix), never on Black.
+# append-only forced command. Retention authority (prune/compact) lives on the
+# history host (nunc-immo/compose-services nixos/hosts/history/storage-box-retention),
+# never on Black.
 let
   target = import ../storage-box-repository.nix;
 in {

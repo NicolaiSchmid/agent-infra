@@ -125,8 +125,9 @@ A failed off-host step still lets the Garage retention run, then fails the
 backup unit, which reports `executor-db firing` as above. The hourly
 `product-backup-health` check also expects both receipts and reports
 `product-backup` when one is missing or older than 36 hours. Retention on
-Forge (30 days, newest always kept) treats both series as current
-(`hosts/forge/product-backup-retention.nix`).
+the history host (30 days, newest always kept) treats both series as current
+(`current` in nunc-immo/compose-services `nixos/hosts/history/storage-box-retention`;
+[Retention](storage-box-product-recovery.md#retention-30-days)).
 
 Check the newest receipt and the remote archive from black (the writer key
 may list and read, never delete):
