@@ -205,39 +205,37 @@ The retention key is a separate SSH key on the parent account. Its forced comman
 is exact-repository but **not** append-only:
 `command="borg-1.4 serve --restrict-to-repository /home/product-backup/repo",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDQf4giR4FRoMHkENiYtulRStfp0DIxxY6gLLWSwJjf2 storage-box-retention@history`.
 
-Each run (`retention.py` in that folder) fails closed:
+Each run (`retention.py` in that folder) chooses the archives itself and deletes
+exactly those with `borg delete`: every archive older than 30 days, checkpoints of
+interrupted backups included, except the newest complete archive of each current
+series (`current` in the job, mirroring `hosts/black/convex/deployments.nix` and the
+executor and data database instances; the flake check `storage-box-retention-series`
+fails when they drift). Borg's own `prune --keep-within 30d --keep-last 1` is not
+used: Borg counts `--keep-last` only among archives `--keep-within` did not keep,
+so it would keep an expired archive beside recent ones. Series come from the
+repository, so a retired deployment (for example `modus-dev`/`modus-prod`) is deleted
+entirely once its archives pass 30 days; an archive outside the `NAME-<export
+timestamp>` scheme fails the run. Each run fails closed:
 
-1. It lists the archives and compares them with the survivors from the previous run.
-   Any archive that disappeared without this job pruning it (for example a
-   logical delete through the append-only writer) stops the run before any prune
-   or compact. Compacting would make such a deletion permanent. Investigate and
-   recover from Borg transaction history first. A missing archive that is past
-   the 30 days by now counts as pruned (by a run that failed partway, or due
-   anyway), so a transient failure does not block later runs.
-2. It checks that each series' glob matches only that series' archives (Borg's
-   `[0-9]*` is one digit and then anything) and, on a real run, records the
-   listing as the baseline before it deletes anything.
-3. It prunes each series `NAME-<export timestamp>` with
-   `--glob-archives 'NAME-[0-9]*' --keep-within 30d`. Current series (`current`
-   in the job, mirroring `hosts/black/convex/deployments.nix` and the executor
-   and data database instances; the flake check `storage-box-retention-series`
-   fails when they drift) also get `--keep-last 1` while their newest archive is
-   near or past the window's end. Borg counts `--keep-last` only among archives
-   `--keep-within` did not keep, so passing it to a series with recent backups
-   would keep one expired archive as well. It derives
-   series from the repository, so a retired deployment (for example
-   `modus-dev`/`modus-prod`) is deleted entirely once its archives pass 30 days. An
-   archive outside that naming scheme fails the run. Prune only marks archives
-   deleted; the compaction in step 5 is what frees their data on the Storage Box.
-4. It lists again. An archive gone that is not past the 30 days (a writer-side
-   delete during the prune) stops the run before the baseline moves; otherwise
-   the survivors become the next baseline.
-5. It compacts, except in dry-run mode and until an earlier real run has set a
-   baseline (`armed`; a dry run never does), and only after one more listing
-   still matches the baseline. Unguarded is only the moment between that listing
-   and `borg compact` taking the repository lock.
-6. It writes `last-run.json` (pruned names, survivor count, compaction, and
-   survivors older than 30 days).
+1. It lists every archive and compares the listing with the baseline of the previous
+   run. An archive that disappeared without this job deleting it (for example a
+   logical delete through the append-only writer) stops the run before any delete
+   or compact: compacting would make such a deletion permanent. Investigate and
+   recover from Borg transaction history first. A missing archive that is past the
+   30 days by now counts as deleted (by a run that failed partway, or due anyway),
+   so a transient failure does not block later runs.
+2. On a real run it records the listing as the baseline, then deletes. A dry run
+   only prints "Would delete" lines.
+3. It lists again. An archive gone that it did not delete (a writer-side delete
+   meanwhile) stops the run before the baseline moves; otherwise the survivors
+   become the next baseline.
+4. It compacts, which is what frees the deleted archives' data on the Storage Box,
+   except in dry-run mode and until an earlier real run has set a baseline
+   (`armed`; a dry run never does), and only after one more listing still matches
+   the baseline. Unguarded is only the moment between that listing and
+   `borg compact` taking the repository lock.
+5. It writes `last-run.json` (deleted names, survivor count, compaction, survivors
+   older than 30 days, and in a dry run what it would delete).
 
 Alerts never go through Pushover (decided 2026-11-24). Every run, a killed
 one too, writes node exporter textfile metrics on the history host
@@ -289,12 +287,12 @@ ssh root@history 'storage-box-borg borg list --last 3'
 ssh root@history 'systemctl start storage-box-retention; journalctl -u storage-box-retention -n 200 --no-pager; cat /var/lib/storage-box-retention/last-run.json'
 ```
 
-Review the "Would prune" lines. Then set `dryRun = false` in
+Review the "Would delete" lines. Then set `dryRun = false` in
 `nixos/hosts/history/storage-box-retention/default.nix` by pull request; the
-fleet deploys it. The first real run prunes but defers compaction because it
+fleet deploys it. The first real run deletes but defers compaction because it
 has no baseline yet. Later runs compact after the deletion check. Record the
 first real run in the acceptance evidence. To pause, remove the timer from
-the module. To prune by hand, run the same unit (`systemctl start
+the module. To delete by hand, run the same unit (`systemctl start
 storage-box-retention`); `storage-box-borg borg <command>` on the history host
 runs any Borg command with the job's key, and `borg compact` only after the
 same check.
