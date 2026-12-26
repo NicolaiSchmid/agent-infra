@@ -211,8 +211,13 @@ Each run (`retention.py` in that folder) fails closed:
    Any archive that disappeared without this job pruning it (for example a
    logical delete through the append-only writer) stops the run before any prune
    or compact. Compacting would make such a deletion permanent. Investigate and
-   recover from Borg transaction history first.
-2. It prunes each series `NAME-<export timestamp>` with
+   recover from Borg transaction history first. Archives that a run which failed
+   partway had already chosen to prune (`pending.json`) count as pruned, so a
+   transient failure does not block later runs.
+2. It checks that each series' glob matches only that series' archives (Borg's
+   `[0-9]*` is one digit and then anything) and records in `pending.json` which
+   archives it may delete: older than 30 days, never a current series' newest.
+3. It prunes each series `NAME-<export timestamp>` with
    `--glob-archives 'NAME-[0-9]*' --keep-within 30d`. Current series (`current`
    in the job, mirroring `hosts/black/convex/deployments.nix` and the executor
    and data database instances; the flake check `storage-box-retention-series`
@@ -220,10 +225,15 @@ Each run (`retention.py` in that folder) fails closed:
    series from the repository, so a retired deployment (for example
    `modus-dev`/`modus-prod`) is deleted entirely once its archives pass 30 days. An
    archive outside that naming scheme fails the run. Prune only marks archives
-   deleted; the compaction in step 3 is what frees their data on the Storage Box.
-3. It records the survivors as the next baseline. It then compacts, except in
-   dry-run mode and on the first run without a baseline.
-4. It writes `last-run.json` (pruned names, survivor count, compaction, and
+   deleted; the compaction in step 5 is what frees their data on the Storage Box.
+4. It lists again. An archive gone that it did not choose (a writer-side delete
+   during the prune) stops the run before the baseline moves; otherwise the
+   survivors become the next baseline.
+5. It compacts, except in dry-run mode and until an earlier real run has set a
+   baseline (`armed`; a dry run never does), and only after one more listing
+   still matches the baseline. Unguarded is only the moment between that listing
+   and `borg compact` taking the repository lock.
+6. It writes `last-run.json` (pruned names, survivor count, compaction, and
    survivors older than 30 days).
 
 Alerts never go through Pushover (decided 2026-11-24). Every run, a killed
