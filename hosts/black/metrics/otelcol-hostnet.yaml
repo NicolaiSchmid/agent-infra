@@ -37,10 +37,12 @@ receivers:
             - targets: ["history.takaya-buri.ts.net:9100"]
               labels: {deployment: history}
           metric_relabel_configs:
-            # The few that size the host; everything else stays there.
+            # The few that size the host, and the Storage Box retention job's
+            # result (textfile, compose-services nixos/hosts/history/storage-box-retention),
+            # which the june status pager pages on; everything else stays there.
             - source_labels: [__name__]
               action: keep
-              regex: "node_filesystem_(avail|size)_bytes|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_pressure_memory_(waiting|stalled)_seconds_total|node_vmstat_oom_kill|node_load1"
+              regex: "node_filesystem_(avail|size)_bytes|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_pressure_memory_(waiting|stalled)_seconds_total|node_vmstat_oom_kill|node_load1|storage_box_retention_[a-z_]+"
 
 processors:
   memory_limiter:

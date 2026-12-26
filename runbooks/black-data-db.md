@@ -220,9 +220,10 @@ still uploaded and archived, and the backup unit then fails and reports
 `data-db firing`. A failed off-host step still lets the Garage retention
 run, then fails the unit the same way. The hourly `product-backup-health`
 check also expects both receipts and reports `product-backup` when one is
-missing or older than 36 hours. Retention on Forge (30 days, newest always
-kept) treats both series as current
-(`hosts/forge/product-backup-retention.nix`).
+missing or older than 36 hours. Retention on the history host (30 days,
+newest always kept) treats both series as current (`current` in
+nunc-immo/compose-services `nixos/hosts/history/storage-box-retention`;
+[Retention](storage-box-product-recovery.md#retention-30-days)).
 
 ```bash
 ssh root@black
