@@ -5,16 +5,16 @@
 # pins bytes the operator provisions on black. Bump all of them together:
 # runbooks/black-agent-source.md, "Bump the eve-deployments pin".
 {
-  # eve-deployments #135 (runner logs the real failure) and #136 (a cost-cap
-  # stop ends one delivery, not the runner), on top of platform retention.
-  revision = "4118435dd833e1a9afdeded468e2a6ffe534223a";
+  # eve-deployments #137 (the runner reads June's typed target-run-ended code
+  # and ends a cost-cap-stopped delivery as cancelled), on top of #135 and #136.
+  revision = "c8e7bab65e965a8e8c9a57c71edc0830fbe2b36b";
   # NAR hash of `git archive <revision>` unpacked (`nix hash path`).
-  sourceHash = "sha256-kuRe6p6euvfbBRJVY2B4fjDe6t2bWxjUDE2uQfd83mA=";
+  sourceHash = "sha256-7sWByJ9vRR7dBeOaThfvWy2hTyZ3VWcotFqKicXGMzg=";
   # fetchNpmDeps of that tree's package-lock.json (`prefetch-npm-deps`).
   npmDepsHash = "sha256-I7qC4awVQ9naCwXzqFb2TEqjFMqo280DcrMpSgm/VRg=";
   # The CI run and checksum of the private R2 bundle for the same revision.
   runner = {
-    run = "51832439351";
-    sha256 = "0f229b1ee838829bf42f381223615c136339fbda4991802b2636e7f7ae8fc1ad";
+    run = "51888983151";
+    sha256 = "c4bfbf377bf0785372f591fe3c3db5269025d19aff1e4a497488369049eac0a2";
   };
 }
