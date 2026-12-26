@@ -221,14 +221,18 @@ Each run (`retention.py` in that folder) fails closed:
    `--glob-archives 'NAME-[0-9]*' --keep-within 30d`. Current series (`current`
    in the job, mirroring `hosts/black/convex/deployments.nix` and the executor
    and data database instances; the flake check `storage-box-retention-series`
-   fails when they drift) also get `--keep-last 1`. It derives
+   fails when they drift) also get `--keep-last 1` while their newest archive is
+   near or past the window's end. Borg counts `--keep-last` only among archives
+   `--keep-within` did not keep, so passing it to a series with recent backups
+   would keep one expired archive as well. It derives
    series from the repository, so a retired deployment (for example
    `modus-dev`/`modus-prod`) is deleted entirely once its archives pass 30 days. An
    archive outside that naming scheme fails the run. Prune only marks archives
    deleted; the compaction in step 5 is what frees their data on the Storage Box.
 4. It lists again. An archive gone that it did not choose (a writer-side delete
    during the prune) stops the run before the baseline moves; otherwise the
-   survivors become the next baseline.
+   survivors become the next baseline. The first real run records its inventory
+   before it deletes anything.
 5. It compacts, except in dry-run mode and until an earlier real run has set a
    baseline (`armed`; a dry run never does), and only after one more listing
    still matches the baseline. Unguarded is only the moment between that listing
