@@ -116,16 +116,35 @@ only for bootstrap/retention; do not deliver its authority to Black.
 
 ### Optional asymmetric payload encryption
 
-Set `services.productBackup.publicRecipient` to an age public key (`age1…`) or
-supported SSH public key. The writer streams export ZIP + recovery tar + manifest
-through age, then archives **only `payload.tar.age`** in the encrypted Borg
-repository. Borg still uses `repokey-blake2`, but its writer key alone cannot
-decrypt the age-protected contents. The age private identity belongs in Bitwarden
-outside both Black and Atlas. Generate a dedicated age identity on the operator's
-computer, save the private file in Bitwarden, and send only the public recipient.
-An existing Mac SSH public key is also supported; its private key never needs to
-be delivered to Black. Previously created bootstrap Borg-only archives do not
-gain this extra layer retroactively.
+Set `services.productBackup.publicRecipients` to age public keys (`age1…`) or
+supported SSH public keys. The writer streams export ZIP + recovery tar + manifest
+through age, sealed to every listed recipient, then archives **only
+`payload.tar.age`** in the encrypted Borg repository. Any one of the private
+identities decrypts it. Borg still uses `repokey-blake2`, but its writer key
+alone cannot decrypt the age-protected contents. Private identities stay off
+Black and Atlas. Previously created bootstrap Borg-only archives do not gain
+this extra layer retroactively.
+
+#### Restore identities
+
+Black seals every payload to two recipients (`hosts/black/storage-box-target.nix`):
+
+| Recipient file | Private identity | Archives it opens |
+|---|---|---|
+| `hosts/black/storage-box-recipient.pub` | The Mac's SSH key `mac` (`SHA256:bqkfML/fKoi1pxLFvbWq2dw2MMeV4zB+15iaQTpN1/s`), only on the Mac, not in Bitwarden | Every asymmetric archive |
+| `hosts/black/storage-box-escrow-recipient.pub` | age X25519 identity, Vaultwarden secure note `fleet/product-backup/restore-age-identity` (`age-keygen` output) | Archives written after the 2026-12-27 switch |
+
+Restore without the Mac: unlock Bitwarden, then decrypt with the note as the
+identity file, without writing it to disk:
+
+```bash
+age --decrypt -i <(bw get notes fleet/product-backup/restore-age-identity) -o payload.tar payload.tar.age
+```
+
+Archives from before 2026-12-27 open only with the Mac key. To rotate the
+escrow identity, generate a new one off Black, store it, add its recipient
+next to the old one, switch Black, and remove the old recipient only once
+every archive sealed to it alone has aged out of retention.
 
 Randomized age ciphertext intentionally prevents cross-snapshot deduplication.
 Compression of an already-compressed ZIP offers little benefit. Measure the full
