@@ -211,12 +211,12 @@ Each run (`retention.py` in that folder) fails closed:
    Any archive that disappeared without this job pruning it (for example a
    logical delete through the append-only writer) stops the run before any prune
    or compact. Compacting would make such a deletion permanent. Investigate and
-   recover from Borg transaction history first. Archives that a run which failed
-   partway had already chosen to prune (`pending.json`) count as pruned, so a
-   transient failure does not block later runs.
+   recover from Borg transaction history first. A missing archive that is past
+   the 30 days by now counts as pruned (by a run that failed partway, or due
+   anyway), so a transient failure does not block later runs.
 2. It checks that each series' glob matches only that series' archives (Borg's
-   `[0-9]*` is one digit and then anything) and records in `pending.json` which
-   archives it may delete: older than 30 days, never a current series' newest.
+   `[0-9]*` is one digit and then anything) and, on a real run, records the
+   listing as the baseline before it deletes anything.
 3. It prunes each series `NAME-<export timestamp>` with
    `--glob-archives 'NAME-[0-9]*' --keep-within 30d`. Current series (`current`
    in the job, mirroring `hosts/black/convex/deployments.nix` and the executor
@@ -229,10 +229,9 @@ Each run (`retention.py` in that folder) fails closed:
    `modus-dev`/`modus-prod`) is deleted entirely once its archives pass 30 days. An
    archive outside that naming scheme fails the run. Prune only marks archives
    deleted; the compaction in step 5 is what frees their data on the Storage Box.
-4. It lists again. An archive gone that it did not choose (a writer-side delete
-   during the prune) stops the run before the baseline moves; otherwise the
-   survivors become the next baseline. The first real run records its inventory
-   before it deletes anything.
+4. It lists again. An archive gone that is not past the 30 days (a writer-side
+   delete during the prune) stops the run before the baseline moves; otherwise
+   the survivors become the next baseline.
 5. It compacts, except in dry-run mode and until an earlier real run has set a
    baseline (`armed`; a dry run never does), and only after one more listing
    still matches the baseline. Unguarded is only the moment between that listing
