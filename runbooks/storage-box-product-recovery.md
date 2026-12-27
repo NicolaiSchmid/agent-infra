@@ -129,16 +129,22 @@ work through "Locked out" below before anything else depends on the box.
    download is empty: uploading it would remove every key, Black's writer
    included.
 
+   The edit runs only when `scp` succeeded and the file is not empty; no diff
+   printed means stop. A partial transfer can still be non-empty, so also
+   check that every key in the table above is in `authorized_keys.before`.
+
    ```bash
    umask 077; d=$(mktemp -d)
-   scp -P 23 u710483@u710483.your-storagebox.de:.ssh/authorized_keys "$d/authorized_keys"
-   test -s "$d/authorized_keys" && wc -l "$d/authorized_keys"   # no line count: stop here
-   cp "$d/authorized_keys" "$d/authorized_keys.before"
-   printf '%s\n' '<the new line>' >> "$d/authorized_keys"
-   diff "$d/authorized_keys.before" "$d/authorized_keys"
+   scp -P 23 u710483@u710483.your-storagebox.de:.ssh/authorized_keys "$d/authorized_keys" \
+     && test -s "$d/authorized_keys" \
+     && cp "$d/authorized_keys" "$d/authorized_keys.before" \
+     && printf '%s\n' '<the new line>' >> "$d/authorized_keys" \
+     && diff "$d/authorized_keys.before" "$d/authorized_keys"
+   ssh-keygen -lf "$d/authorized_keys.before"   # one fingerprint per key in the table
    ```
 
-   Only when the diff shows exactly the intended change, upload and compare:
+   Only when the diff shows exactly the intended change and no key is
+   missing, upload and compare:
 
    ```bash
    scp -P 23 "$d/authorized_keys" u710483@u710483.your-storagebox.de:.ssh/authorized_keys
@@ -386,7 +392,9 @@ already done once; repeat after a reinstall):
 ssh root@history 'BORG_REPO=ssh://u710483@u710483.your-storagebox.de:23/./product-backup/test-repo storage-box-borg borg list'; echo "exit $?"
 # The real repository answers.
 ssh root@history 'storage-box-borg borg list --last 3'
-# Dry run on the real repository.
+# Dry run on the real repository: only while `dryRun = true`. Once
+# retention is real this unit deletes and compacts; then the two checks
+# above are the validation, and the next daily run shows in the pager.
 ssh root@history 'systemctl start storage-box-retention; journalctl -u storage-box-retention -n 200 --no-pager; cat /var/lib/storage-box-retention/last-run.json'
 ```
 
