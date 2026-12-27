@@ -422,9 +422,14 @@ already done once; repeat after a reinstall):
 ssh root@history 'BORG_REPO=ssh://u710483@u710483.your-storagebox.de:23/./product-backup/test-repo storage-box-borg borg list'; echo "exit $?"
 # The real repository answers.
 ssh root@history 'storage-box-borg borg list --last 3'
-# Dry run on the real repository: only while `dryRun = true`. Once
-# retention is real this unit deletes and compacts; then the two checks
-# above are the validation, and the next daily run shows in the pager.
+```
+
+Only while `dryRun = true` (before activation), also run the job once. Once
+retention is real this unit deletes and compacts, so for a rotation after
+activation the two checks above are the validation and the next daily run
+shows in the pager:
+
+```bash
 ssh root@history 'systemctl start storage-box-retention; journalctl -u storage-box-retention -n 200 --no-pager; cat /var/lib/storage-box-retention/last-run.json'
 ```
 
