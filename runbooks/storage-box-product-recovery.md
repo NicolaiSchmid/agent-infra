@@ -141,7 +141,8 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
    however correct its key is.
 2. If no working key is left, Reset password there and store the new one in
    `fleet/storage-box/parent-account`.
-3. Change `authorized_keys` only by download, edit, upload, compare. Never
+3. Change `authorized_keys` only by download, edit, upload, compare, one
+   operator at a time (say so in the ops channel first). Never
    upload a file you did not just download from the box, and stop if the
    download is empty: uploading it would remove every key, Black's writer
    included.
@@ -181,11 +182,11 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
    never truncates the live file:
 
    ```bash
-   b=u710483@u710483.your-storagebox.de
-   scp -P 23 "$d/authorized_keys" "$b:.ssh/authorized_keys.new" \
-     && scp -P 23 "$b:.ssh/authorized_keys.new" "$d/authorized_keys.staged" \
+   b=u710483@u710483.your-storagebox.de; n=.ssh/authorized_keys.$(basename "$d")
+   scp -P 23 "$d/authorized_keys" "$b:$n" \
+     && scp -P 23 "$b:$n" "$d/authorized_keys.staged" \
      && cmp "$d/authorized_keys" "$d/authorized_keys.staged" \
-     && ssh -p 23 "$b" mv .ssh/authorized_keys.new .ssh/authorized_keys \
+     && ssh -p 23 "$b" mv "$n" .ssh/authorized_keys \
      && scp -P 23 "$b:.ssh/authorized_keys" "$d/authorized_keys.after" \
      && cmp "$d/authorized_keys" "$d/authorized_keys.after" && rm -rf "$d"
    ```
