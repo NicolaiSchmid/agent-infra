@@ -88,6 +88,7 @@
         ./hosts/forge/configuration.nix
         ./hosts/forge/hovod.nix
         ./hosts/forge/lawn-media-worker.nix
+        ./hosts/forge/tdarr-node.nix
         ./hosts/forge/prometheus-vm.nix
       ];
     };
