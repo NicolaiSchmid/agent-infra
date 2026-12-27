@@ -284,7 +284,8 @@ On synthetic data the same chain runs in CI: agent-infra's
 `scripts/storage-box/test_backup.py` (backup, extract, verify, tampered
 archive refused) and eve-deployments' `tests/agent-source-restore.test.ts`
 (restore into an empty store, resolve by digest, damaged backup refused). The
-first drill on real archives has not run yet.
+first drill on real archives ran on 2026-12-27:
+[storage-box-restore-drill-2026-12-27.md](storage-box-restore-drill-2026-12-27.md).
 
 ## Bump the eve-deployments pin
 
