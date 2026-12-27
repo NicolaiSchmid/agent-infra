@@ -166,6 +166,7 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
      && printf '%s\n' '<the new line>' >> "$d/authorized_keys" \
      && diff "$d/authorized_keys.before" "$d/authorized_keys"
    ssh-keygen -lf "$d/authorized_keys.before"   # one fingerprint per key in the table
+   ssh-keygen -lf "$d/authorized_keys"          # the same plus the new key's expected fingerprint
    ```
 
    Only when the diff shows exactly the intended change and no key is
