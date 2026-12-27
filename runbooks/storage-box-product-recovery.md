@@ -105,7 +105,7 @@ access check's install (the first four were there on 2026-12-27):
 | `black-product-backup-writer` (ed25519) | `SHA256:SBOJiginzectSj6BI2sdzug46QW3W3fQJWe3LsWkX6E` | forced `borg-1.4 serve --append-only --restrict-to-repository /home/product-backup/repo`, `restrict` | black, root-only runtime file decrypted from `secrets/product-backup.yaml` (SOPS) | remove its line; Black's backups then fail and page |
 | maintenance (ed25519) | `SHA256:Nk6tR0YoQ2DD+pABWnhrA5UzwO6TNkAHr/BUYBszjo4` | none | Vaultwarden item `fleet/storage-box/maintenance-ssh-key` (notes = OpenSSH private key, field `public-key` = its line) only; never pushed to a host (decided 2026-12-27) | remove its line and delete the item |
 | `storage-box-retention@history` (ed25519) | `SHA256:IOCb1qUXK1FPVsJZC0Bu3c9kuoMfzWNRVqwRv4xBEis` | forced `borg-1.4 serve --restrict-to-repository /home/product-backup/repo`, `restrict`, **not** append-only | history host `/var/lib/secrets/storage-box/retention-ssh-key`; Vaultwarden `fleet/storage-box` » `retention-ssh-key` | remove its line; the retention job then fails and pages |
-| `storage-box-access-check@history` (ed25519) | recorded at install | forced `pwd`, `restrict`: prints the working directory, reads no file, writes nothing | history host `/var/lib/secrets/storage-box/access-check-ssh-key`; Vaultwarden `fleet/storage-box` » `access-check-ssh-key` | remove its line; the monthly check then fails and pages |
+| `storage-box-access-check@history` (ed25519) | **not installed yet**; record here at install, from `ssh-keygen -lf` of its Vaultwarden public key | forced `pwd`, `restrict`: prints the working directory, reads no file, writes nothing | history host `/var/lib/secrets/storage-box/access-check-ssh-key`; Vaultwarden `fleet/storage-box` » `access-check-ssh-key` | remove its line; the monthly check then fails and pages |
 
 The two unrestricted keys can rewrite `authorized_keys`, so their holders (the
 Mac, anyone with the maintenance key's Vaultwarden item) hold full account
@@ -153,7 +153,8 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
 
    On a fresh box there is nothing to download: log in with the password
    (step 2), create the directory (`ssh -p 23 u710483@u710483.your-storagebox.de
-   mkdir .ssh`), write the intended lines to `"$d/authorized_keys"` by hand,
+   mkdir .ssh`), run `umask 077; d=$(mktemp -d) && echo "$d"`, write the
+   intended lines to `"$d/authorized_keys"` by hand,
    check them with `ssh-keygen -lf` against the table, then upload and
    compare as below.
 
