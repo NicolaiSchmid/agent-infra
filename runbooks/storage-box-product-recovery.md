@@ -21,8 +21,10 @@ The configured repository therefore uses the parent path. Black's dedicated writ
 key must be forced to append-only Borg with `--restrict-to-repository
 /home/product-backup/repo`; it must not retain general SSH or file-transfer access.
 This replaces the previous subaccount activation dependency with an exact-repository
-key restriction on the supplied account. The Mac retains separate maintenance
-access. Temporary Atlas parent-account authorization was revoked after verification; the Mac retains maintenance access.
+key restriction on the supplied account. Temporary Atlas parent-account
+authorization was revoked after verification. This record also said the Mac
+retained maintenance access; that was never true in practice (see
+[Access](#access), corrected 2026-12-27).
 
 The four active deployments derive from `hosts/black/convex/deployments.nix`;
 retired MODUS archives remain historical recovery material. On 2026-11-11 the
@@ -56,9 +58,9 @@ The bootstrap writer key is forced to append-only Borg under
 `/home/product-backup`; its unrestricted OpenSSH and RFC4716 entries were removed.
 Other pre-existing account keys were preserved. The final subaccount key must be
 restricted to its exact repository, and the Atlas parent-account bootstrap key
-must be removed after provisioning so retention authority remains on the Mac.
-(Scheduled retention has its own restricted key, since 2026-12-26 on the history
-host; see [Retention](#retention-30-days).)
+must be removed after provisioning. (Retention moved off the Mac: it has its own
+restricted key, since 2026-12-26 on the history host; see
+[Retention](#retention-30-days). Who holds which key today: [Access](#access).)
 Black received only the writer key/passphrase, decrypted from SOPS with its host
 identity, in root-only runtime files. No host rebuild or product restart occurred.
 
@@ -66,6 +68,132 @@ A disposable remote-repository test found: archive delete exit 0 (logical delete
 compact exit 0 (no data reclamation), full repository delete exit 2. Rolling a copy
 back to the last good transaction recovered the deleted fixture with matching
 SHA256. This proves the tested restriction, not immutable storage.
+
+## Access
+
+Corrected 2026-12-27. Until then this runbook claimed the Mac held maintenance
+access and that the Vaultwarden item `modus-storage-backup` was the account
+login. Neither held: the item was stale (renamed under `zz-stale/`), and the
+Mac could not connect at all, because the box refused every host outside
+Hetzner (External Reachability off, below). The Vaultwarden secure note
+`fleet/storage-box/access-map` mirrors this inventory.
+
+**Owner.** Storage Box #692297 (`atlas-backup`) belongs to the Hetzner customer
+account `nicolai@wasc.me`, Console project 16665891. It is not under the
+"hetzner.com [main]" login (Wasc UG, K0740733819); a search there finds no
+Storage Box.
+
+**Settings** (Hetzner Console, the Storage Box's settings):
+
+| Setting | Value | Why |
+|---|---|---|
+| SSH | on, port 23 | Borg, the retention job, the monthly access check and maintenance run over it |
+| SMB, WebDAV | off | nothing uses them |
+| External Reachability | **on** since 2026-12-27 | While it is off, only Hetzner-hosted machines can connect (black, Atlas, egress 65.109.71.108); every other host, the Mac and the history host (31.70.200.150) included, gets `Permission denied ()` with no auth method offered, which looks like a key problem but is not. That was the cause of every lockout before 2026-12-27 |
+
+**Account login.** User `u710483` (the parent account), host
+`u710483.your-storagebox.de`. Password reset in the Console on 2026-12-27,
+stored in Vaultwarden item `fleet/storage-box/parent-account`. Break-glass
+only: day-to-day access is by key.
+
+**Keys** in the parent account's `.ssh/authorized_keys`: five, as of the
+access check's install (the first four were there on 2026-12-27):
+
+| Key | Fingerprint | Restriction | Private half | Revoke |
+|---|---|---|---|---|
+| `mac` (RSA 8192) | `SHA256:bqkfML/fKoi1pxLFvbWq2dw2MMeV4zB+15iaQTpN1/s` | none | only on the Mac; also the age restore recipient ([Restore identities](#restore-identities)) | remove its OpenSSH line **and** its RFC4716 block |
+| `black-product-backup-writer` (ed25519) | `SHA256:SBOJiginzectSj6BI2sdzug46QW3W3fQJWe3LsWkX6E` | forced `borg-1.4 serve --append-only --restrict-to-repository /home/product-backup/repo`, `restrict` | black, root-only runtime file decrypted from `secrets/product-backup.yaml` (SOPS) | remove its line; Black's backups then fail and page |
+| maintenance (ed25519) | `SHA256:Nk6tR0YoQ2DD+pABWnhrA5UzwO6TNkAHr/BUYBszjo4` | none | Vaultwarden item `fleet/storage-box/maintenance-ssh-key` (notes = OpenSSH private key, field `public-key` = its line) only; never pushed to a host (decided 2026-12-27) | remove its line and delete the item |
+| `storage-box-retention@history` (ed25519) | `SHA256:IOCb1qUXK1FPVsJZC0Bu3c9kuoMfzWNRVqwRv4xBEis` | forced `borg-1.4 serve --restrict-to-repository /home/product-backup/repo`, `restrict`, **not** append-only | history host `/var/lib/secrets/storage-box/retention-ssh-key`; Vaultwarden `fleet/storage-box` » `retention-ssh-key` | remove its line; the retention job then fails and pages |
+| `storage-box-access-check@history` (ed25519) | `SHA256:cv00HzzmgC5yybdstGIvamiLYy5qUOesMjjO3o/VEls`, installed and verified 2026-12-27 (asked for `ls`, the box answered `/home`) | forced `pwd`, `restrict`: prints the working directory, reads no file, writes nothing | history host `/var/lib/secrets/storage-box/access-check-ssh-key`; Vaultwarden `fleet/storage-box` » `access-check-ssh-key` | remove its line; the monthly check then fails and pages |
+
+The two unrestricted keys can rewrite `authorized_keys`, so their holders (the
+Mac, anyone with the maintenance key's Vaultwarden item) hold full account
+authority, including lifting the writer's append-only restriction. No host
+holds an unrestricted key.
+
+**Monthly check.** On the 1st of each month the history host (31.70.200.150,
+outside Hetzner) logs in with the access check key, whose forced command is
+`pwd` (nunc-immo/compose-services `nixos/hosts/history/storage-box-access-check/`).
+A success proves that the box is reachable over SSH from outside Hetzner and
+accepts a key login. It does **not** prove that the maintenance key still
+works: that key lives only in Vaultwarden, so check it by hand from the Mac
+when you rotate or rely on it. The june status pager pages P2 when the check
+failed or last succeeded more than 35 days ago, once black's collector keeps
+`storage_box_access_check_*` (`hosts/black/metrics/otelcol-hostnet.yaml`;
+until then it pages `missing`). A page means work through
+"Locked out" below before anything else depends on the box.
+
+Its line, once the key exists (Hetzner's port-23 shell runs a forced
+command the way it runs `borg-1.4 serve` for the two Borg keys; `pwd` is
+in its command list, and with `restrict` the key gets no forwarding and no
+terminal):
+
+```text
+command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
+```
+
+### Locked out
+
+1. Log in to the Hetzner Console as `nicolai@wasc.me` (second factor by email),
+   project 16665891, Storage Box #692297. Check that SSH and External
+   Reachability are on: with reachability off, no host outside Hetzner gets in
+   however correct its key is.
+2. If no working key is left, Reset password there and store the new one in
+   `fleet/storage-box/parent-account`.
+3. Change `authorized_keys` only by download, edit, upload, compare, one
+   operator at a time (say so in the ops channel first). Never
+   upload a file you did not just download from the box, and stop if the
+   download is empty: uploading it would remove every key, Black's writer
+   included.
+
+   The edit runs only when `scp` succeeded and the file is not empty; no diff
+   printed means stop. A partial transfer can still be non-empty, so also
+   check that `authorized_keys.before` holds every key of the table above
+   that should still be there.
+
+   On a fresh box there is nothing to download: log in with the password
+   (step 2), create the directory (`ssh -p 23 u710483@u710483.your-storagebox.de
+   mkdir .ssh`), run `umask 077; d=$(mktemp -d) && echo "$d"`, write the
+   intended lines to `"$d/authorized_keys"` by hand,
+   check them with `ssh-keygen -lf` against the table, then upload and
+   compare as below.
+
+   ```bash
+   umask 077; d=$(mktemp -d)
+   scp -P 23 u710483@u710483.your-storagebox.de:.ssh/authorized_keys "$d/authorized_keys" \
+     && test -s "$d/authorized_keys" \
+     && cp "$d/authorized_keys" "$d/authorized_keys.before" \
+     && printf '%s\n' '<the new line>' >> "$d/authorized_keys" \
+     && diff "$d/authorized_keys.before" "$d/authorized_keys"
+   ssh-keygen -lf "$d/authorized_keys.before"   # one fingerprint per key in the table
+   ssh-keygen -lf "$d/authorized_keys"          # the same plus the new key's expected fingerprint
+   grep -v '^command=' "$d/authorized_keys"     # only the unrestricted keys (Mac, maintenance) may show
+   # The Mac's RFC4716 block, which ssh-keygen -lf skips: must print the Mac's fingerprint.
+   sed -n '/^---- BEGIN SSH2 PUBLIC KEY ----$/,/^---- END SSH2 PUBLIC KEY ----$/p' "$d/authorized_keys" \
+     | ssh-keygen -i -m RFC4716 -f /dev/stdin | ssh-keygen -lf -
+   ```
+
+   Only when the diff shows exactly the intended change, no key is missing,
+   and every restricted key's line carries exactly the forced command and
+   `restrict` of its Restriction column (above all the writer's
+   `--append-only`), upload beside the live file, compare, then move it into
+   place (`mv` is in the box's port-23 command list), so a dropped upload
+   never truncates the live file:
+
+   ```bash
+   b=u710483@u710483.your-storagebox.de; n=.ssh/authorized_keys.$(basename "$d")
+   scp -P 23 "$d/authorized_keys" "$b:$n" \
+     && scp -P 23 "$b:$n" "$d/authorized_keys.staged" \
+     && cmp "$d/authorized_keys" "$d/authorized_keys.staged" \
+     && ssh -p 23 "$b" mv "$n" .ssh/authorized_keys \
+     && scp -P 23 "$b:.ssh/authorized_keys" "$d/authorized_keys.after" \
+     && cmp "$d/authorized_keys" "$d/authorized_keys.after" && rm -rf "$d"
+   ```
+
+4. Update the key table here and the note `fleet/storage-box/access-map`.
+   Never write an exact Vaultwarden item name into another item's notes:
+   `bw get item <name>` also matches text in notes and then fails as ambiguous.
 
 ## Provision and activate
 
@@ -213,9 +341,10 @@ activated. It never runs on Black: Black's writer key stays append-only and
 Black holds no prune or compact authority or timer. Atlas is excluded too: it
 is the agent workstation, and parent-account access was deliberately revoked
 there. On the history host the retention key and the Borg passphrase are
-root-only pushed secrets (`/var/lib/secrets/storage-box-retention/`), whose
-only other copies are the Vaultwarden items `fleet/storage-box-retention/ssh-key`
-and `fleet/storage-box-retention/passphrase` (the note
+root-only pushed secrets (`/var/lib/secrets/storage-box/retention-ssh-key` and
+`retention-passphrase`), whose only other copies are in Vaultwarden,
+`fleet/storage-box` » `retention-ssh-key` and » `retention-passphrase`
+(renamed from the `fleet/storage-box-retention` folder on 2026-12-27; the note
 `storage-box-retention recovery note` holds the public key and its
 `authorized_keys` line). The key can delete the whole repository, so treat
 root on the history host as backup-deletion authority.
@@ -232,8 +361,8 @@ executor and data database instances; the flake check `storage-box-retention-ser
 fails when they drift). Borg's own `prune --keep-within 30d --keep-last 1` is not
 used: Borg counts `--keep-last` only among archives `--keep-within` did not keep,
 so it would keep an expired archive beside recent ones. Series come from the
-repository, so a retired deployment (for example `modus-dev`/`modus-prod`) is deleted
-entirely once its archives pass 30 days; an archive outside the `NAME-<export
+repository, so a retired deployment is deleted entirely once its archives pass
+30 days (the exception for `modus-dev`/`modus-prod`: [Activate](#activate)); an archive outside the `NAME-<export
 timestamp>` scheme fails the run. Each run fails closed:
 
 1. It lists every archive and compares the listing with the baseline of the previous
@@ -278,24 +407,34 @@ from 2026-11-04 are the oldest and are deleted on the first real run.
 
 ### Activate
 
-Done so far (2026-12-26): the key was generated on Atlas, stored in
-Vaultwarden (private key, passphrase copied from Black's runtime secret,
-recovery note) and the local copy deleted; the job is deployed on the history
-host as a dry run. Authorizing the key on the Storage Box needs the parent
-account's maintenance access, which only the Mac holds (the Vaultwarden item
-`modus-storage-backup` is not accepted for password login). From the Mac:
+Done:
 
-```bash
-umask 077; d=$(mktemp -d)
-scp -P 23 u710483@u710483.your-storagebox.de:.ssh/authorized_keys "$d/authorized_keys"
-cp "$d/authorized_keys" "$d/authorized_keys.before"
-printf '%s\n' 'command="borg-1.4 serve --restrict-to-repository /home/product-backup/repo",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDQf4giR4FRoMHkENiYtulRStfp0DIxxY6gLLWSwJjf2 storage-box-retention@history' >> "$d/authorized_keys"
-diff "$d/authorized_keys.before" "$d/authorized_keys"   # exactly one added line
-scp -P 23 "$d/authorized_keys" u710483@u710483.your-storagebox.de:.ssh/authorized_keys
-rm -rf "$d"
-```
+- 2026-12-26: the key was generated on Atlas, stored in Vaultwarden (private
+  key, passphrase copied from Black's runtime secret, recovery note) and the
+  local copy deleted; the job is deployed on the history host as a dry run.
+- 2026-12-27: the key line above is installed on the Storage Box (after
+  [Access](#access) was restored). From the history host: a sibling repository
+  path answers "Repository path not allowed" (exit 2), the key gets no shell,
+  the real repository lists, and `systemctl start storage-box-retention`
+  ended `Result=success` as a dry run: it would delete 84 of 286 archives;
+  nothing was deleted.
 
-Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
+Still a dry run, so the pager's `dry_run` alert stands.
+
+**Exception, decided 2026-12-27 (Nicolai Schmid):** the retired `modus-dev`
+and `modus-prod` series (two archives each, from 2026-11-04; those
+deployments are no longer backed up) are kept for now, outside the 30-day
+rule. This is a deliberate exception, recorded in june
+`docs/legal/nachweise/retention.md`. The job does not implement it yet: as
+written, the first real run would delete both series entirely. `dryRun`
+stays `true` until `retention.py` exempts these two series by name.
+
+To install the key again (a new box, a rotated key), add its line through
+[Locked out](#locked-out), step 3. For a rotation, remove the old key's line
+in the same edit (the diff shows one line out, one in), update its
+Vaultwarden items, the table and the literal line in this section, push the new private key to the history host
+(`nix run .#fleet-secrets -- push history storage-box --rotate`)
+before the checks below, and confirm that the old key is refused. Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
 already done once; repeat after a reinstall):
 
 ```bash
@@ -303,7 +442,14 @@ already done once; repeat after a reinstall):
 ssh root@history 'BORG_REPO=ssh://u710483@u710483.your-storagebox.de:23/./product-backup/test-repo storage-box-borg borg list'; echo "exit $?"
 # The real repository answers.
 ssh root@history 'storage-box-borg borg list --last 3'
-# Dry run on the real repository.
+```
+
+Only while `dryRun = true` (before activation), also run the job once. Once
+retention is real this unit deletes and compacts, so for a rotation after
+activation the two checks above are the validation and the next daily run
+shows in the pager:
+
+```bash
 ssh root@history 'systemctl start storage-box-retention; journalctl -u storage-box-retention -n 200 --no-pager; cat /var/lib/storage-box-retention/last-run.json'
 ```
 
