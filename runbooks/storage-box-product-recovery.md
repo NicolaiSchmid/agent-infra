@@ -149,8 +149,13 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
    The edit runs only when `scp` succeeded and the file is not empty; no diff
    printed means stop. A partial transfer can still be non-empty, so also
    check that `authorized_keys.before` holds every key of the table above
-   that should still be there (on a fresh box: none, and the box's file
-   does not exist yet, so start from an empty local file instead).
+   that should still be there.
+
+   On a fresh box there is nothing to download: log in with the password
+   (step 2), create the directory (`ssh -p 23 u710483@u710483.your-storagebox.de
+   mkdir .ssh`), write the intended lines to `"$d/authorized_keys"` by hand,
+   check them with `ssh-keygen -lf` against the table, then upload and
+   compare as below.
 
    ```bash
    umask 077; d=$(mktemp -d)
@@ -412,7 +417,7 @@ stays `true` until `retention.py` exempts these two series by name.
 To install the key again (a new box, a rotated key), add its line through
 [Locked out](#locked-out), step 3. For a rotation, remove the old key's line
 in the same edit (the diff shows one line out, one in), update its
-Vaultwarden items and the table, push the new private key to the history host
+Vaultwarden items, the table and the literal line in this section, push the new private key to the history host
 (`nix run .#fleet-secrets -- push history storage-box --rotate`)
 before the checks below, and confirm that the old key is refused. Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
 already done once; repeat after a reinstall):
