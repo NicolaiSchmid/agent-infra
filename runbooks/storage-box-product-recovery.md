@@ -104,7 +104,7 @@ access check's install (the first four were there on 2026-12-27):
 | `mac` (RSA 8192) | `SHA256:bqkfML/fKoi1pxLFvbWq2dw2MMeV4zB+15iaQTpN1/s` | none | only on the Mac; also the age restore recipient ([Restore identities](#restore-identities)) | remove its OpenSSH line **and** its RFC4716 block |
 | `black-product-backup-writer` (ed25519) | `SHA256:SBOJiginzectSj6BI2sdzug46QW3W3fQJWe3LsWkX6E` | forced `borg-1.4 serve --append-only --restrict-to-repository /home/product-backup/repo`, `restrict` | black, root-only runtime file decrypted from `secrets/product-backup.yaml` (SOPS) | remove its line; Black's backups then fail and page |
 | maintenance (ed25519) | `SHA256:Nk6tR0YoQ2DD+pABWnhrA5UzwO6TNkAHr/BUYBszjo4` | none | Vaultwarden item `fleet/storage-box/maintenance-ssh-key` (notes = OpenSSH private key, field `public-key` = its line) only; never pushed to a host (decided 2026-12-27) | remove its line and delete the item |
-| `storage-box-retention@history` (ed25519) | `SHA256:IOCb1qUXK1FPVsJZC0Bu3c9kuoMfzWNRVqwRv4xBEis` | forced `borg-1.4 serve --restrict-to-repository /home/product-backup/repo`, `restrict`, **not** append-only | history host `/var/lib/secrets/storage-box-retention/ssh-key`; Vaultwarden `fleet/storage-box-retention/ssh-key` | remove its line; the retention job then fails and pages |
+| `storage-box-retention@history` (ed25519) | `SHA256:IOCb1qUXK1FPVsJZC0Bu3c9kuoMfzWNRVqwRv4xBEis` | forced `borg-1.4 serve --restrict-to-repository /home/product-backup/repo`, `restrict`, **not** append-only | history host `/var/lib/secrets/storage-box/retention-ssh-key`; Vaultwarden `fleet/storage-box` » `retention-ssh-key` | remove its line; the retention job then fails and pages |
 | `storage-box-access-check@history` (ed25519) | recorded at install | forced `pwd`, `restrict`: prints the working directory, reads no file, writes nothing | history host `/var/lib/secrets/storage-box/access-check-ssh-key`; Vaultwarden `fleet/storage-box` » `access-check-ssh-key` | remove its line; the monthly check then fails and pages |
 
 The two unrestricted keys can rewrite `authorized_keys`, so their holders (the
@@ -321,9 +321,10 @@ activated. It never runs on Black: Black's writer key stays append-only and
 Black holds no prune or compact authority or timer. Atlas is excluded too: it
 is the agent workstation, and parent-account access was deliberately revoked
 there. On the history host the retention key and the Borg passphrase are
-root-only pushed secrets (`/var/lib/secrets/storage-box-retention/`), whose
-only other copies are the Vaultwarden items `fleet/storage-box-retention/ssh-key`
-and `fleet/storage-box-retention/passphrase` (the note
+root-only pushed secrets (`/var/lib/secrets/storage-box/retention-ssh-key` and
+`retention-passphrase`), whose only other copies are in Vaultwarden,
+`fleet/storage-box` » `retention-ssh-key` and » `retention-passphrase`
+(renamed from the `fleet/storage-box-retention` folder on 2026-12-27; the note
 `storage-box-retention recovery note` holds the public key and its
 `authorized_keys` line). The key can delete the whole repository, so treat
 root on the history host as backup-deletion authority.
@@ -412,7 +413,7 @@ To install the key again (a new box, a rotated key), add its line through
 [Locked out](#locked-out), step 3. For a rotation, remove the old key's line
 in the same edit (the diff shows one line out, one in), update its
 Vaultwarden items and the table, push the new private key to the history host
-(`nix run .#fleet-secrets -- push history storage-box-retention --rotate`)
+(`nix run .#fleet-secrets -- push history storage-box --rotate`)
 before the checks below, and confirm that the old key is refused. Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
 already done once; repeat after a reinstall):
 
