@@ -388,7 +388,9 @@ series, which the first real run would delete entirely once past 30 days.
 To install the key again (a new box, a rotated key), add its line through
 [Locked out](#locked-out), step 3. For a rotation, remove the old key's line
 in the same edit (the diff shows one line out, one in), update its
-Vaultwarden items and the table, and confirm that the old key is refused. Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
+Vaultwarden items and the table, push the new private key to the history host
+(`nix run .#fleet-secrets -- push history storage-box-retention --rotate`)
+before the checks below, and confirm that the old key is refused. Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
 already done once; repeat after a reinstall):
 
 ```bash
