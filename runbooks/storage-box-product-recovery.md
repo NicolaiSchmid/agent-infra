@@ -167,10 +167,13 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
      && diff "$d/authorized_keys.before" "$d/authorized_keys"
    ssh-keygen -lf "$d/authorized_keys.before"   # one fingerprint per key in the table
    ssh-keygen -lf "$d/authorized_keys"          # the same plus the new key's expected fingerprint
+   grep -v '^command=' "$d/authorized_keys"     # only the unrestricted keys (Mac, maintenance) may show
    ```
 
-   Only when the diff shows exactly the intended change and no key is
-   missing, upload and compare:
+   Only when the diff shows exactly the intended change, no key is missing,
+   and every restricted key's line carries exactly the forced command and
+   `restrict` of its Restriction column (above all the writer's
+   `--append-only`), upload and compare:
 
    ```bash
    scp -P 23 "$d/authorized_keys" u710483@u710483.your-storagebox.de:.ssh/authorized_keys
