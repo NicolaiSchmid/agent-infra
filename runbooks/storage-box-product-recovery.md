@@ -176,12 +176,18 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
    Only when the diff shows exactly the intended change, no key is missing,
    and every restricted key's line carries exactly the forced command and
    `restrict` of its Restriction column (above all the writer's
-   `--append-only`), upload and compare:
+   `--append-only`), upload beside the live file, compare, then move it into
+   place (`mv` is in the box's port-23 command list), so a dropped upload
+   never truncates the live file:
 
    ```bash
-   scp -P 23 "$d/authorized_keys" u710483@u710483.your-storagebox.de:.ssh/authorized_keys
-   scp -P 23 u710483@u710483.your-storagebox.de:.ssh/authorized_keys "$d/authorized_keys.after"
-   cmp "$d/authorized_keys" "$d/authorized_keys.after" && rm -rf "$d"
+   b=u710483@u710483.your-storagebox.de
+   scp -P 23 "$d/authorized_keys" "$b:.ssh/authorized_keys.new" \
+     && scp -P 23 "$b:.ssh/authorized_keys.new" "$d/authorized_keys.staged" \
+     && cmp "$d/authorized_keys" "$d/authorized_keys.staged" \
+     && ssh -p 23 "$b" mv .ssh/authorized_keys.new .ssh/authorized_keys \
+     && scp -P 23 "$b:.ssh/authorized_keys" "$d/authorized_keys.after" \
+     && cmp "$d/authorized_keys" "$d/authorized_keys.after" && rm -rf "$d"
    ```
 
 4. Update the key table here and the note `fleet/storage-box/access-map`.
