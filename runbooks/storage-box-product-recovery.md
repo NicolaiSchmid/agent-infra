@@ -131,7 +131,9 @@ work through "Locked out" below before anything else depends on the box.
 
    The edit runs only when `scp` succeeded and the file is not empty; no diff
    printed means stop. A partial transfer can still be non-empty, so also
-   check that every key in the table above is in `authorized_keys.before`.
+   check that `authorized_keys.before` holds every key of the table above
+   that should still be there (on a fresh box: none, and the box's file
+   does not exist yet, so start from an empty local file instead).
 
    ```bash
    umask 077; d=$(mktemp -d)
@@ -384,7 +386,9 @@ until Nicolai Schmid decides about the retired `modus-dev`/`modus-prod`
 series, which the first real run would delete entirely once past 30 days.
 
 To install the key again (a new box, a rotated key), add its line through
-[Locked out](#locked-out), step 3. Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
+[Locked out](#locked-out), step 3. For a rotation, remove the old key's line
+in the same edit (the diff shows one line out, one in), update its
+Vaultwarden items and the table, and confirm that the old key is refused. Then, from Atlas (secrets: compose-services `nix run .#fleet-secrets -- push history`,
 already done once; repeat after a reinstall):
 
 ```bash
