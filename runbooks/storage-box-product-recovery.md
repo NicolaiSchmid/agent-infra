@@ -87,7 +87,7 @@ Storage Box.
 
 | Setting | Value | Why |
 |---|---|---|
-| SSH | on, port 23 | Borg, the retention job and maintenance run over it |
+| SSH | on, port 23 | Borg, the retention job, the monthly access check and maintenance run over it |
 | SMB, WebDAV | off | nothing uses them |
 | External Reachability | **on** since 2026-12-27 | While it is off, only Hetzner-hosted machines can connect (black, Atlas, egress 65.109.71.108); every other host, the Mac and the history host (31.70.200.150) included, gets `Permission denied ()` with no auth method offered, which looks like a key problem but is not. That was the cause of every lockout before 2026-12-27 |
 
@@ -96,25 +96,40 @@ Storage Box.
 stored in Vaultwarden item `fleet/storage-box/parent-account`. Break-glass
 only: day-to-day access is by key.
 
-**Keys** in the parent account's `.ssh/authorized_keys`, as of 2026-12-27:
+**Keys** in the parent account's `.ssh/authorized_keys`: five, as of the
+access check's install (the first four were there on 2026-12-27):
 
 | Key | Fingerprint | Restriction | Private half | Revoke |
 |---|---|---|---|---|
 | `mac` (RSA 8192) | `SHA256:bqkfML/fKoi1pxLFvbWq2dw2MMeV4zB+15iaQTpN1/s` | none | only on the Mac; also the age restore recipient ([Restore identities](#restore-identities)) | remove its OpenSSH line **and** its RFC4716 block |
 | `black-product-backup-writer` (ed25519) | `SHA256:SBOJiginzectSj6BI2sdzug46QW3W3fQJWe3LsWkX6E` | forced `borg-1.4 serve --append-only --restrict-to-repository /home/product-backup/repo`, `restrict` | black, root-only runtime file decrypted from `secrets/product-backup.yaml` (SOPS) | remove its line; Black's backups then fail and page |
-| maintenance (ed25519) | `SHA256:Nk6tR0YoQ2DD+pABWnhrA5UzwO6TNkAHr/BUYBszjo4` | none | Vaultwarden item `fleet/storage-box/maintenance-ssh-key` (notes = OpenSSH private key, field `public-key` = its line); pushed to the history host for the monthly check (below) | remove its line, delete the item and `/var/lib/secrets/storage-box/` on the history host |
+| maintenance (ed25519) | `SHA256:Nk6tR0YoQ2DD+pABWnhrA5UzwO6TNkAHr/BUYBszjo4` | none | Vaultwarden item `fleet/storage-box/maintenance-ssh-key` (notes = OpenSSH private key, field `public-key` = its line) only; never pushed to a host (decided 2026-12-27) | remove its line and delete the item |
 | `storage-box-retention@history` (ed25519) | `SHA256:IOCb1qUXK1FPVsJZC0Bu3c9kuoMfzWNRVqwRv4xBEis` | forced `borg-1.4 serve --restrict-to-repository /home/product-backup/repo`, `restrict`, **not** append-only | history host `/var/lib/secrets/storage-box-retention/ssh-key`; Vaultwarden `fleet/storage-box-retention/ssh-key` | remove its line; the retention job then fails and pages |
+| `storage-box-access-check@history` (ed25519) | recorded at install | forced `pwd`, `restrict`: prints the working directory, reads no file, writes nothing | history host `/var/lib/secrets/storage-box/access-check-ssh-key`; Vaultwarden `fleet/storage-box` » `access-check-ssh-key` | remove its line; the monthly check then fails and pages |
 
 The two unrestricted keys can rewrite `authorized_keys`, so their holders (the
-Mac, anyone with the Vaultwarden item, root on the history host once the key
-is pushed there) hold full
-account authority, including lifting the writer's append-only restriction.
+Mac, anyone with the maintenance key's Vaultwarden item) hold full account
+authority, including lifting the writer's append-only restriction. No host
+holds an unrestricted key.
 
-**Monthly check.** On the 1st of each month the history host logs in with the
-maintenance key and runs `ls` (nunc-immo/compose-services
-`nixos/hosts/history/storage-box-access/`); the june status pager pages P2
-when the check failed or last succeeded more than 35 days ago. A page means
-work through "Locked out" below before anything else depends on the box.
+**Monthly check.** On the 1st of each month the history host (31.70.200.150,
+outside Hetzner) logs in with the access check key, whose forced command is
+`pwd` (nunc-immo/compose-services `nixos/hosts/history/storage-box-access-check/`).
+A success proves that the box is reachable over SSH from outside Hetzner and
+accepts a key login. It does **not** prove that the maintenance key still
+works: that key lives only in Vaultwarden, so check it by hand from the Mac
+when you rotate or rely on it. The june status pager pages P2 when the check
+failed or last succeeded more than 35 days ago. A page means work through
+"Locked out" below before anything else depends on the box.
+
+Its line, once the key exists (Hetzner's port-23 shell runs a forced
+command the way it runs `borg-1.4 serve` for the two Borg keys; `pwd` is
+in its command list, and with `restrict` the key gets no forwarding and no
+terminal):
+
+```text
+command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
+```
 
 ### Locked out
 
@@ -323,8 +338,8 @@ executor and data database instances; the flake check `storage-box-retention-ser
 fails when they drift). Borg's own `prune --keep-within 30d --keep-last 1` is not
 used: Borg counts `--keep-last` only among archives `--keep-within` did not keep,
 so it would keep an expired archive beside recent ones. Series come from the
-repository, so a retired deployment (for example `modus-dev`/`modus-prod`) is deleted
-entirely once its archives pass 30 days; an archive outside the `NAME-<export
+repository, so a retired deployment is deleted entirely once its archives pass
+30 days (the exception for `modus-dev`/`modus-prod`: [Activate](#activate)); an archive outside the `NAME-<export
 timestamp>` scheme fails the run. Each run fails closed:
 
 1. It lists every archive and compares the listing with the baseline of the previous
@@ -381,9 +396,15 @@ Done:
   ended `Result=success` as a dry run: it would delete 84 of 286 archives;
   nothing was deleted.
 
-Still a dry run, so the pager's `dry_run` alert stands. `dryRun` stays `true`
-until Nicolai Schmid decides about the retired `modus-dev`/`modus-prod`
-series, which the first real run would delete entirely once past 30 days.
+Still a dry run, so the pager's `dry_run` alert stands.
+
+**Exception, decided 2026-12-27 (Nicolai Schmid):** the retired `modus-dev`
+and `modus-prod` series (two archives each, from 2026-11-04; those
+deployments are no longer backed up) are kept for now, outside the 30-day
+rule. This is a deliberate exception, recorded in june
+`docs/legal/nachweise/retention.md`. The job does not implement it yet: as
+written, the first real run would delete both series entirely. `dryRun`
+stays `true` until `retention.py` exempts these two series by name.
 
 To install the key again (a new box, a rotated key), add its line through
 [Locked out](#locked-out), step 3. For a rotation, remove the old key's line
