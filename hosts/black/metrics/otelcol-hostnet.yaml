@@ -38,13 +38,13 @@ receivers:
               labels: {deployment: history}
           metric_relabel_configs:
             # The few that size the host, and the results of the Storage Box
-            # retention job and the monthly maintenance access check (textfile,
+            # retention job and the monthly access check (textfile,
             # compose-services nixos/hosts/history/storage-box-retention and
-            # storage-box-access), which the june status pager pages on;
+            # storage-box-access-check), which the june status pager pages on;
             # everything else stays there.
             - source_labels: [__name__]
               action: keep
-              regex: "node_filesystem_(avail|size)_bytes|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_pressure_memory_(waiting|stalled)_seconds_total|node_vmstat_oom_kill|node_load1|storage_box_(retention|maintenance_access)_[a-z_]+"
+              regex: "node_filesystem_(avail|size)_bytes|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_pressure_memory_(waiting|stalled)_seconds_total|node_vmstat_oom_kill|node_load1|storage_box_(retention|access_check)_[a-z_]+"
 
 processors:
   memory_limiter:
