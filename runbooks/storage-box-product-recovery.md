@@ -119,7 +119,9 @@ A success proves that the box is reachable over SSH from outside Hetzner and
 accepts a key login. It does **not** prove that the maintenance key still
 works: that key lives only in Vaultwarden, so check it by hand from the Mac
 when you rotate or rely on it. The june status pager pages P2 when the check
-failed or last succeeded more than 35 days ago. A page means work through
+failed or last succeeded more than 35 days ago, once black's collector keeps
+`storage_box_access_check_*` (`hosts/black/metrics/otelcol-hostnet.yaml`;
+until then it pages `missing`). A page means work through
 "Locked out" below before anything else depends on the box.
 
 Its line, once the key exists (Hetzner's port-23 shell runs a forced
