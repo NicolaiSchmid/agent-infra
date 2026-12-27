@@ -168,6 +168,9 @@ command="pwd",restrict ssh-ed25519 <public key> storage-box-access-check@history
    ssh-keygen -lf "$d/authorized_keys.before"   # one fingerprint per key in the table
    ssh-keygen -lf "$d/authorized_keys"          # the same plus the new key's expected fingerprint
    grep -v '^command=' "$d/authorized_keys"     # only the unrestricted keys (Mac, maintenance) may show
+   # The Mac's RFC4716 block, which ssh-keygen -lf skips: must print the Mac's fingerprint.
+   sed -n '/^---- BEGIN SSH2 PUBLIC KEY ----$/,/^---- END SSH2 PUBLIC KEY ----$/p' "$d/authorized_keys" \
+     | ssh-keygen -i -m RFC4716 -f /dev/stdin | ssh-keygen -lf -
    ```
 
    Only when the diff shows exactly the intended change, no key is missing,
