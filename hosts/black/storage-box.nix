@@ -29,7 +29,9 @@
     export BORG_CACHE_DIR=/var/lib/product-backup/cache
     export BORG_SECURITY_DIR=/var/lib/product-backup/security
   '';
-  recipient = lib.optionalString (cfg.publicRecipient != "") "--age-recipient-file ${pkgs.writeText "product-backup-public-recipient" cfg.publicRecipient}";
+  # One recipient per line; age seals every payload to all of them, so any
+  # one private identity decrypts it.
+  recipient = lib.optionalString (cfg.publicRecipients != []) "--age-recipient-file ${pkgs.writeText "product-backup-public-recipients" (lib.concatMapStrings (r: lib.removeSuffix "\n" r + "\n") cfg.publicRecipients)}";
   runner = pkgs.writeShellApplication {
     name = "product-backup";
     runtimeInputs = [pkgs.borgbackup pkgs.age pkgs.git pkgs.openssh pkgs.python3 pkgs.util-linux config.virtualisation.docker.package pkgs.systemd];
@@ -71,10 +73,10 @@
 in {
   options.services.productBackup = {
     enable = lib.mkEnableOption "encrypted Storage Box product backups (requires provisioned repository)";
-    publicRecipient = lib.mkOption {
-      type = lib.types.str;
-      default = "";
-      description = "Optional age or SSH public recipient; keep its private key off the writer";
+    publicRecipients = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [];
+      description = "Optional age or SSH public recipients, each able to decrypt alone; keep their private keys off the writer";
     };
     agentSourceRepositories = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;

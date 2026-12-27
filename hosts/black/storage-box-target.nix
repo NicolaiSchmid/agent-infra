@@ -8,6 +8,11 @@ in {
   services.productBackup = {
     enable = true;
     inherit (target) repository knownHosts;
-    publicRecipient = builtins.readFile ./storage-box-recipient.pub;
+    # The Mac's SSH key and the restore identity escrowed in Bitwarden
+    # (runbooks/storage-box-product-recovery.md, "Restore identities").
+    publicRecipients = [
+      (builtins.readFile ./storage-box-recipient.pub)
+      (builtins.readFile ./storage-box-escrow-recipient.pub)
+    ];
   };
 }
