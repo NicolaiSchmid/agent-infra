@@ -44,7 +44,21 @@ receivers:
             # everything else stays there.
             - source_labels: [__name__]
               action: keep
-              regex: "node_filesystem_(avail|size)_bytes|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_pressure_memory_(waiting|stalled)_seconds_total|node_vmstat_oom_kill|node_load1|storage_box_(retention|access_check)_[a-z_]+"
+              regex: "node_filesystem_(avail|size)_bytes|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_pressure_memory_(waiting|stalled)_seconds_total|node_vmstat_oom_kill|node_load1|storage_box_(retention|access_check)_[a-z_]+|history_operational_(backup|expire)_last_success_timestamp_seconds"
+        - job_name: history-logs
+          scrape_interval: 30s
+          scrape_timeout: 10s
+          static_configs:
+            - targets: ["history.takaya-buri.ts.net:9428"]
+              labels: {deployment: history, store: security}
+            - targets: ["history.takaya-buri.ts.net:9430"]
+              labels: {deployment: history, store: operational}
+          # Scrape health (up) survives relabeling. Expose only aggregate
+          # process metrics, never tenant, stream or query labels.
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              action: keep
+              regex: "process_(resident_memory_bytes|start_time_seconds)"
 
 processors:
   memory_limiter:

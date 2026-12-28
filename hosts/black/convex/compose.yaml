@@ -4,7 +4,7 @@
 # differs (name, hostnames, ports, data dir, caps) and a secrets file.
 # Based on get-convex/convex-backend self-hosted/docker/docker-compose.yml;
 # runbooks/black-client-data-demo.md has the operations.
-# Logs go to the journal, kept 365 days (modules/log-retention.nix).
+# Logs go to the journal, with a 30-day target (modules/log-retention.nix).
 x-logging: &logging
   driver: journald
   options:

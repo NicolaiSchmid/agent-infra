@@ -63,6 +63,12 @@ jobs:
           python3 scripts/hosted-runner-runbook.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/june-alert.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/admin-access-log -p 'test_*.py'
+      - name: Test black log routing with the pinned Vector
+        run: |
+          nix shell --impure --expr 'let p = (builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux; in p.buildEnv {
+            name = "shipping-test";
+            paths = [p.vector (p.python3.withPackages (ps: [ps.pyyaml]))];
+          }' -c python3 hosts/black/metrics/history-shipping.test.py
       - name: Test the read-only Convex key against every backend image black runs
         # Python with cryptography from the flake's nixpkgs, as on black. The
         # images: the template's and each deployments.nix override.
