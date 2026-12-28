@@ -66,27 +66,28 @@ automatically), smoke-test it with a copy of config.yaml and an *empty* auth dir
 (no token refresh can rotate the live logins), then retag it as `:local` and
 `docker compose up -d --no-build --no-deps cli-proxy-api`.
 
-## Model catalog override (gpt-6.3-astra)
+## Model catalog override (codex client list only)
 
 CLIProxyAPI only routes models its registry knows. Its catalogs refresh from
-`router-for-me/models` every 3 h, which did not list GPT-6.3 on 2026-12-12
-(nor did v8.1.21's embedded catalog), while the ChatGPT Codex backend already
-served `gpt-6.3-astra` to our Pro account. The live `config.yaml` therefore
-points both catalogs at local copies (hot-reloaded, no restart):
+`router-for-me/models` every 3 h and fall back to the embedded copy. A local
+`models.catalog` file **replaces** that registry and never falls back, so any
+model released after the copy was made fails with
+`400 unknown provider for model <id>`. That happened with `claude-opus-5-6`
+and `claude-sonnet-5-6` on 2026-12-28: the main override (added 2026-12-12
+for `gpt-6.3-astra`) hid them. v8.1.40 embeds both GPT-6.3 and Claude 5.6, so
+the main `catalog:` override is gone. Only the Codex client list is still
+local, because upstream lacks `gpt-6-chat-thinking`:
 
 ```yaml
 models:
-  catalog: "/CLIProxyAPI/usage/catalog/models.json"
   codex-catalog: "/CLIProxyAPI/usage/catalog/codex_client_models.json"
 ```
 
-The files under `/opt/prometheus/usage/catalog/` are upstream's catalogs plus
-a `gpt-6.3-astra` entry (codex-pro/plus/team cloned from `gpt-6.2-astra`;
-the Codex client entry taken from the backend's `/backend-api/codex/models`).
-Its `ultra`/`persistent` reasoning levels are omitted because the proxy's
-thinking normalizer does not know them yet. Local sources never fall back to
-upstream, so delete the `models:` block (and the directory) once upstream
-lists GPT-6.3; until then new upstream models will not appear.
+Delete that too (and `/opt/prometheus/usage/catalog/`) once upstream lists
+`gpt-6-chat-thinking`. If a new model returns "unknown provider", check for a
+catalog override before bumping the image. v8.1.34+ can validate a config
+before a swap:
+`docker run --rm -v /opt/prometheus/config.yaml:/CLIProxyAPI/config.yaml:ro --entrypoint ./CLIProxyAPI <image> -check-config -config /CLIProxyAPI/config.yaml`.
 
 ## Sign in accounts
 
