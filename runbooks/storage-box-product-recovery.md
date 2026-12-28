@@ -356,13 +356,14 @@ is exact-repository but **not** append-only:
 Each run (`retention.py` in that folder) chooses the archives itself and deletes
 exactly those with `borg delete`: every archive older than 30 days, checkpoints of
 interrupted backups included, except the newest complete archive of each current
-series (`current` in the job, mirroring `hosts/black/convex/deployments.nix` and the
+series and every archive of a held series (`held`, see [Activate](#activate)).
+The current series (`current` in the job) mirror `hosts/black/convex/deployments.nix` and the
 executor and data database instances; the flake check `storage-box-retention-series`
-fails when they drift). Borg's own `prune --keep-within 30d --keep-last 1` is not
+fails when they drift. Borg's own `prune --keep-within 30d --keep-last 1` is not
 used: Borg counts `--keep-last` only among archives `--keep-within` did not keep,
 so it would keep an expired archive beside recent ones. Series come from the
 repository, so a retired deployment is deleted entirely once its archives pass
-30 days (the exception for `modus-dev`/`modus-prod`: [Activate](#activate)); an archive outside the `NAME-<export
+30 days unless it is held; an archive outside the `NAME-<export
 timestamp>` scheme fails the run. Each run fails closed:
 
 1. It lists every archive and compares the listing with the baseline of the previous
@@ -384,7 +385,8 @@ timestamp>` scheme fails the run. Each run fails closed:
    the baseline. Unguarded is only the moment between that listing and
    `borg compact` taking the repository lock.
 5. It writes `last-run.json` (deleted names, survivor count, compaction, survivors
-   older than 30 days, and in a dry run what it would delete).
+   older than 30 days, held archives listed apart under `held`, and in a dry run
+   what it would delete).
 
 Alerts never go through Pushover (decided 2026-11-24). Every run, a killed
 one too, writes node exporter textfile metrics on the history host
@@ -403,7 +405,7 @@ chunk index; `borg compact` runs inside `borg serve` on the Storage Box. On
 and `borg info` building a fresh cache peaked at 85 MB resident.
 
 Only june-prod holds customer (Kanzlei) data (see below). Its bootstrap archives
-from 2026-11-04 are the oldest and are deleted on the first real run.
+from 2026-11-04 were the oldest and went with the first real run on 2026-12-28.
 
 ### Activate
 
@@ -419,15 +421,23 @@ Done:
   ended `Result=success` as a dry run: it would delete 84 of 286 archives;
   nothing was deleted.
 
-Still a dry run, so the pager's `dry_run` alert stands.
+- 2026-12-28: `retention.py` holds series by name (compose-services #199);
+  the dry run after it would delete 86 of 294 archives, none held. With
+  `dryRun = false` (compose-services #200, approved by Nicolai Schmid), the
+  first real run, started by hand at 13:20 UTC, ended `Result=success`:
+  86 archives deleted, 208 kept (4 held), none older than 30 days outside
+  the held series; compaction deferred to the next run as designed, so the
+  deleted data is freed from the 12:15 UTC run of 2026-12-29. The pager's
+  `dry_run` metric reads 0.
 
 **Exception, decided 2026-12-27 (Nicolai Schmid):** the retired `modus-dev`
 and `modus-prod` series (two archives each, from 2026-11-04; those
 deployments are no longer backed up) are kept for now, outside the 30-day
 rule. This is a deliberate exception, recorded in june
-`docs/legal/nachweise/retention.md`. The job does not implement it yet: as
-written, the first real run would delete both series entirely. `dryRun`
-stays `true` until `retention.py` exempts these two series by name.
+`docs/legal/nachweise/retention.md`. The job holds them by name (`held` in
+compose-services `nixos/hosts/history/storage-box-retention/default.nix`):
+never deleted, still covered by the deletion check. Ending the exception is
+removing the names there.
 
 To install the key again (a new box, a rotated key), add its line through
 [Locked out](#locked-out), step 3. For a rotation, remove the old key's line
