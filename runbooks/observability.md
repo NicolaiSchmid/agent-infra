@@ -50,7 +50,7 @@ service; do not paste them into tickets, PRs or chats outside MODUS.
    for all containers. Docker keeps the old driver until recreation. The
    legacy json-file reader remains operational only. Size rotation alone
    cannot bound age. Check journal rotation, oldest archived file and disk
-   usage after the switch. The mixed journal targets 30 days and 4 GiB.
+   usage after the switch. The mixed journal targets 180 days and 4 GiB.
    Whole-file vacuum, quiet periods and clock changes preclude an exact
    per-entry guarantee. Local raw messages can still contain client content.
 4. Verify synthetic events with the queries below, checking the opposite

@@ -38,7 +38,7 @@ class Bulk(BaseHTTPRequestHandler):
 
 
 def check_local_copies_and_monitoring():
-    assert "MaxRetentionSec=30day" in (HERE.parents[2] / "modules/log-retention.nix").read_text()
+    assert "MaxRetentionSec=180day" in (HERE.parents[2] / "modules/log-retention.nix").read_text()
     for service in yaml.safe_load((HERE / "compose.yaml").read_text())["services"].values():
         assert service["logging"]["driver"] == "journald"
     config = yaml.safe_load((HERE / "otelcol-hostnet.yaml").read_text())

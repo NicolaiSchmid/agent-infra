@@ -43,7 +43,7 @@ in {
       # black forwards atlas's NAT traffic and its Tailscale ports
       # (libvirt.nix), which must never depend on that.
       ip-forward-no-drop = true;
-      # Every container logs to the journal, with a 30-day target
+      # Every container logs to the journal, with a 180-day target
       # (modules/log-retention.nix); compose files that set their own driver
       # use journald too.
       log-driver = "journald";

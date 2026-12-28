@@ -8,7 +8,7 @@
   ...
 }: {
   services.journald.extraConfig = lib.mkAfter ''
-    MaxRetentionSec=30day
+    MaxRetentionSec=180day
     MaxFileSec=1day
     SystemMaxFiles=1000
     SystemMaxUse=4G

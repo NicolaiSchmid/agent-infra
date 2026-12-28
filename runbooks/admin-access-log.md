@@ -69,7 +69,7 @@ has to advance in step with the first.
 
 The shipper reads the journal. One journal cursor covers every source:
 sshd, Tailscale SSH, sudo, su, switch-to-configuration and the audit records,
-in one order. The journal has a 30-day retention target
+in one order. The journal has a 180-day retention target
 (`modules/log-retention.nix`), but journald's size cap (default 10 % of the
 file system, at most 4 GiB) can delete earlier, and the Docker containers log
 into the same journal. An outage of the shipper or IONOS is therefore bridged

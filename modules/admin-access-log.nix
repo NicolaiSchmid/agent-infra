@@ -9,7 +9,7 @@
 # What is logged: SSH logins over sshd and Tailscale SSH (success and
 # failure), sudo and su, every command run with euid 0 from a login session
 # (auditd execve), and NixOS system switches. Everything is read from the
-# journal, so one cursor covers all sources and the 30-day journal
+# journal, so one cursor covers all sources and the 180-day journal
 # (log-retention.nix, within journald's size cap) bridges an outage of the
 # store. Bucket setup, key provisioning, verification and the event format:
 # runbooks/admin-access-log.md.
