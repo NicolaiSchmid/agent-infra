@@ -41,7 +41,10 @@
       # OOM-killed it during a deploy push (10:05 UTC), failing the deploy and
       # dropping every client connection. Atlas gave up another 4 GiB.
       memory = "12G";
-      cpus = "2";
+      # 3 since 2026-12-28: at 2 the backend averaged 0.57 cores over 120 s
+      # but was throttled in 15% of CFS periods, when the per-minute bursts of
+      # scheduler mutations hit the quota.
+      cpus = "3";
       pids = 256;
       slice = "juneprod";
       # The callback transport fix (patches/convex-callback-headers): source
