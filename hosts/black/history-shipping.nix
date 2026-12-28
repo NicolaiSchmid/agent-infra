@@ -1,7 +1,7 @@
 # Ships everything black's metrics endpoint exposes, and black's logs, to the
 # history host, an IONOS SE VPS (compose-services nixos/hosts/history; runbooks/observability.md). Both run
-# in metrics.slice (metrics.nix) with hard limits of their own, and buffer on
-# disk, bounded, while the history host is unreachable: black's disk is the
+# in metrics.slice (metrics.nix) with hard limits of their own, and use bounded buffers
+# while the history host is unreachable: black's disk is the
 # one thing they must not fill.
 #
 # Metrics: vmagent (the pinned VictoriaMetrics package) scrapes the
@@ -60,7 +60,7 @@
     vectorMetrics = 13304;
     vmagent = 13305;
   };
-  # Bounded disk buffers on black's root disk (96 % full on 2026-12-15).
+  # Metrics and security disk buffers on black's root disk (96 % full on 2026-12-15).
   metricsBufferBytes = "2GiB";
   logsBufferBytes = 2 * 1024 * 1024 * 1024;
   shipped = ["june-prod" "modus-gateway-prod"];
@@ -122,14 +122,29 @@
     ];
   };
 
+  logSink = inputs: port: buffer: {
+    type = "elasticsearch";
+    inherit inputs;
+    endpoints = ["http://${history.host}:${toString port}/insert/elasticsearch/"];
+    api_version = "v8";
+    compression = "gzip";
+    healthcheck.enabled = false;
+    query = {
+      _msg_field = "message";
+      _time_field = "timestamp";
+      _stream_fields = "host,source,stream";
+    };
+    inherit buffer;
+    acknowledgements.enabled = true;
+  };
+
   containersCsv = "/run/vector-containers/containers.csv";
   containersTable = pkgs.writeShellApplication {
     name = "vector-containers";
     runtimeInputs = [config.virtualisation.docker.package pkgs.coreutils pkgs.diffutils pkgs.systemd pkgs.util-linux];
     text = ''
       dir=$(dirname ${containersCsv})
-      state=/var/lib/vector-containers
-      mkdir -p "$dir" "$state"
+      mkdir -p "$dir"
       tmp=$(mktemp "$dir/.containers.XXXXXX")
       echo "id,name,project,service" > "$tmp"
       if ! docker ps -a --no-trunc --format '{{.ID}},{{.Names}},{{.Label "com.docker.compose.project"}},{{.Label "com.docker.compose.service"}}' >> "$tmp"; then
@@ -146,25 +161,10 @@
         exit 0
       fi
 
-      # Every container not logged before, into the journal and so into the
-      # history: a lasting id-to-name record for the lines a new container
-      # wrote before this table knew it (runbooks/observability.md).
-      touch "$state/logged"
-      new=$(comm -13 <(sort "$state/logged") <(tail -n +2 ${containersCsv} | sort))
-      if [ -n "$new" ]; then
-        while IFS=, read -r id name project service; do
-          logger -t container-map "container_id=$id name=$name project=$project service=$service"
-        done <<<"$new"
-      fi
-      # Only containers that still exist: the registry stays as small as
-      # the container list.
-      tail -n +2 ${containersCsv} | sort > "$state/logged.tmp"
-      mv "$state/logged.tmp" "$state/logged"
-
       # Vector loads the table when it starts (a reload by signal cannot
       # be confirmed), and its start records what it loaded (--starting):
       # until a start succeeds with this table, every run tries again.
-      # Restarting is safe: every source resumes from its position.
+      # Sources resume from checkpoints. Unacknowledged events may replay.
       if ! cmp -s ${containersCsv} "$dir/loaded.csv"; then
         systemctl try-restart vector.service
       fi
@@ -331,7 +331,7 @@ in {
     journaldAccess = false;
     settings = {
       data_dir = "/var/lib/vector";
-      # Container id to name and compose labels, written by vector-containers
+      # Legacy file container id to name and compose labels, written by vector-containers
       # (below) whenever the set of containers changes.
       enrichment_tables.containers = {
         type = "file";
@@ -360,9 +360,8 @@ in {
         # in each (data_dir), so output written while Vector is down ships
         # after it, and a file it has not seen (a new container, a rotation
         # while it was down) is read from its start. The first start
-        # therefore ships everything Docker still keeps (at most 5 files of
-        # 20 MB per container). Containers on the journald driver
-        # (messages) have no such files; they come from the journal.
+        # therefore ships legacy files Docker still keeps. Managed containers
+        # use journald after recreation and have no such files.
         docker = {
           type = "file";
           include = ["/var/lib/docker/containers/*/*-json.log*"];
@@ -387,125 +386,93 @@ in {
         journald_shaped = {
           type = "remap";
           inputs = ["journald"];
-          # Containers on Docker's journald driver (messages/compose.yaml)
-          # come from the journal, which keeps a position across Vector
-          # restarts; the docker source leaves them out. They look like any
-          # other container's output.
+          # Only journal metadata can select security. Never trust a
+          # container tag, syslog identifier or a claim in a log message.
+          drop_on_error = true;
           source = ''
-            .host = "black"
-            if exists(.CONTAINER_NAME) {
-              .source = "docker"
-              .stream = .CONTAINER_NAME
-            } else {
-              .source = "journald"
-              .stream = .SYSLOG_IDENTIFIER || ._SYSTEMD_UNIT || "kernel"
+            container = exists(.CONTAINER_NAME) || exists(.CONTAINER_ID) || exists(.CONTAINER_ID_FULL)
+            comm = string(._COMM) ?? ""
+            security = !container && (._TRANSPORT == "audit" ||
+              (._UID == "0" && (includes(["sshd", "sshd-session", "sshd-auth", "sudo", "su"], comm) ||
+                (._SYSTEMD_UNIT == "tailscaled.service" && match(string(.message) ?? "", r'^(ssh-conn-|ssh-session\(|tailssh:)')))))
+            stream = string(._SYSTEMD_UNIT) ?? "host"
+            source = "journald"
+            if container {
+              source = "docker"
+              stream = string(.CONTAINER_NAME) ?? "unknown"
+            } else if ._TRANSPORT == "audit" {
+              stream = "audit"
+            } else if security {
+              stream = comm
             }
+            event = if container { "container output" } else { "journal event" }
+            if security {
+              event = "security event"
+              if match(string(.message) ?? "", r'^Accepted ') { event = "login accepted" }
+              if match(string(.message) ?? "", r'^(Failed |Invalid user )') { event = "login rejected" }
+            }
+            . = {"host": "black", "source": source, "stream": stream,
+                 "timestamp": .timestamp, "PRIORITY": .PRIORITY,
+                 "message": event, "security": security}
           '';
         };
-        docker_parsed = {
-          type = "remap";
-          inputs = ["docker"];
-          source = ''
-            parsed = parse_json(string!(.message)) ?? {}
-            line = object(parsed) ?? {}
-            .log = string(line.log) ?? string!(.message)
-            .output = line.stream
-            .dtime = line.time
-            m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
-            .cid = string(m.id) ?? ""
-            del(.message)
-          '';
+        journal_class = {
+          type = "route";
+          inputs = ["journald_shaped"];
+          route.security = ".security == true";
         };
         docker_shaped = {
           type = "remap";
-          inputs = ["docker_parsed"];
+          inputs = ["docker"];
+          drop_on_error = true;
           source = ''
-            .host = "black"
-            .source = "docker"
-            id = string(.cid) ?? ""
-            del(.cid)
-            # Docker's json-file driver splits a line longer than 16 KiB into
-            # records without the trailing newline. They are not joined
-            # (rotated files are read side by side, so joining could mix up
-            # lines); each part is marked partial and keeps its timestamp.
-            text = string(.log) ?? ""
-            if !ends_with(text, "\n") { .partial = true }
-            # Only Docker's record terminator; the line itself stays as written.
-            .message = replace(text, r'\r?\n$', "")
-            .timestamp = parse_timestamp(string(.dtime) ?? "", "%+") ?? now()
-            del(.log)
-            del(.dtime)
+            line = parse_json(string!(.message)) ?? {}
+            m = parse_regex(string!(.file), r'/containers/(?P<id>[0-9a-f]{64})/') ?? {}
+            id = string(m.id) ?? ""
             row = get_enrichment_table_record("containers", {"id": id}) ?? {}
-            if exists(row.name) {
-              .stream = row.name
-            } else {
-              .stream = slice(id, 0, 12) ?? "unknown"
-            }
-            .compose_project = row.project
-            .compose_service = row.service
-            .container_id = id
-            del(.file)
+            stream = string(row.name) ?? "unknown"
+            output = if line.stream == "stderr" { "stderr" } else { "stdout" }
+            ts = parse_timestamp(string(line.time) ?? "", "%+") ?? now()
+            . = {"host": "black", "source": "docker", "stream": stream,
+                 "timestamp": ts, "message": "container output", "output": output}
           '';
         };
         convex_shaped = {
           type = "remap";
           inputs = ["convex"];
+          drop_on_error = true;
           source = ''
-            .host = "black"
-            .source = "convex-function"
-            .stream = .deployment
+            deployment = string!(.deployment)
+            if !includes(${builtins.toJSON shipped}, deployment) { abort }
             seconds = to_float(.convexTimestamp) ?? 0.0
+            ts = now()
             if seconds > 0 {
-              .timestamp = from_unix_timestamp!(to_int(seconds * 1000), unit: "milliseconds")
+              ts = from_unix_timestamp!(to_int(seconds * 1000), unit: "milliseconds")
             }
-            del(.convexTimestamp)
-            .message = string(.identifier) ?? "function"
-            if is_string(.error) { .message = .message + ": " + string!(.error) }
-          '';
-        };
-        # VictoriaLogs takes events up to 2 MB, measured as sent
-        # (compose-services nixos/hosts/history/stores.nix): a bigger one keeps what identifies it
-        # and the start of its message, and says so.
-        history_guard = {
-          type = "remap";
-          inputs = ["journald_shaped" "docker_shaped" "convex_shaped"];
-          source = ''
-            if length(encode_json(.)) > 1500000 {
-              kept = {}
-              for_each(["host", "source", "stream", "timestamp", "output", "container_id", "compose_project", "compose_service", "_SYSTEMD_UNIT", "deployment", "kind", "udfType", "identifier", "executionId", "requestId"]) -> |_index, key| {
-                value = get(., [key]) ?? null
-                if value != null { kept = set!(kept, [key], value) }
-              }
-              kept.message = truncate(to_string(.message) ?? "", 100000)
-              kept.cut = "event over 1.5 MB; message shortened, other fields dropped"
-              . = kept
-            }
+            if !includes(["Completion", "Progress"], .kind) { del(.kind) }
+            if !includes(["Query", "Mutation", "Action", "HttpAction"], .udfType) { del(.udfType) }
+            if !is_float(.executionTime) && !is_integer(.executionTime) { del(.executionTime) }
+            if !match(string(.executionHash) ?? "", r'^[0-9a-f]{64}$') { del(.executionHash) }
+            . = {"host": "black", "source": "convex-function", "stream": deployment,
+                 "timestamp": ts, "message": "function", "kind": .kind,
+                 "udfType": .udfType, "failed": .failed == true,
+                 "executionTime": .executionTime, "executionHash": .executionHash}
           '';
         };
       };
       sinks = {
-        history = {
-          type = "elasticsearch";
-          inputs = ["history_guard"];
-          endpoints = ["http://${history.host}:${toString history.victorialogs}/insert/elasticsearch/"];
-          api_version = "v8";
-          compression = "gzip";
-          healthcheck.enabled = false;
-          query = {
-            _msg_field = "message";
-            _time_field = "timestamp";
-            _stream_fields = "host,source,stream";
-          };
-          # Full: the newest events are dropped and counted
-          # (vector_buffer_discarded_events_total), the sources keep reading.
-          buffer = {
-            type = "disk";
-            max_size = logsBufferBytes;
-            when_full = "drop_newest";
-          };
-          # Sources move on (the journal's checkpoint, the pollers' cursors)
-          # only once an event is in this sink's disk buffer.
-          acknowledgements.enabled = true;
+        # Fresh names prevent replay of the old mixed disk queue to either store.
+        history_security = logSink ["journal_class.security"] history.victorialogs {
+          type = "disk";
+          max_size = logsBufferBytes;
+          when_full = "drop_newest";
+        };
+        # Disk queues have no age limit. Backpressure leaves the backlog
+        # in the journal and the Convex ring, with their own expiry limits.
+        history_operational = logSink ["journal_class._unmatched" "docker_shaped" "convex_shaped"] history.operationalLogs {
+          type = "memory";
+          max_events = 4096;
+          when_full = "block";
         };
         metrics = {
           type = "prometheus_exporter";
@@ -576,7 +543,6 @@ in {
     // {
       vector-containers = {
         description = "Refresh Vector's container name table";
-        # The journal source must be reading before the map lines go out.
         after = ["vector.service"];
         serviceConfig = {
           Type = "oneshot";
@@ -652,7 +618,7 @@ in {
     }
     // lib.mergeAttrsList (map pollerService shipped);
 
-  # A new container's first lines may carry its short id until this runs.
+  # A legacy container may be unknown until the next refresh.
   systemd.timers.vector-containers = {
     wantedBy = ["timers.target"];
     timerConfig = {

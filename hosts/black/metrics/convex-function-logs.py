@@ -8,7 +8,7 @@ is kept in the state directory with the last entry of the current poll
 Vector acknowledged, so a refused batch or a restart does not resend what
 was acknowledged. Delivery is at least once: a batch Vector took whose
 acknowledgement was lost (a timeout, a restart in between) is sent again.
-Queries count distinct executionId values (runbooks/observability.md). The
+Queries count distinct executionHash values (runbooks/observability.md). The
 very first start begins at the current head, like `npx convex logs`, not
 with the backend's whole in-memory ring, and a backlog larger than
 MAX_RESPONSE_BYTES is skipped with a message in the journal: either would
@@ -24,6 +24,7 @@ directory before the start, and is only ever sent to the backend on
 Usage: convex-function-logs <deployment> <backend url> <vector url>
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -90,9 +91,13 @@ def write_count(path: str, count: int) -> None:
             f.write(str(count))
 
 
-def identity(entry: dict) -> str:
+def legacy_identity(entry: dict) -> str:
     """One entry, as stable as Convex makes it: kind, execution and time."""
     return f"{entry.get('kind')}|{entry.get('executionId')}|{entry.get('timestamp')!r}".replace(" ", "_")
+
+
+def identity(entry: dict) -> str:
+    return hashlib.sha256(legacy_identity(entry).encode()).hexdigest()
 
 
 def unshipped(entries: list, last: str) -> list:
@@ -101,7 +106,7 @@ def unshipped(entries: list, last: str) -> list:
     better than a gap."""
     if last:
         for i, entry in enumerate(entries):
-            if identity(entry) == last:
+            if last in (identity(entry), legacy_identity(entry)):
                 return entries[i + 1:]
     return entries
 
@@ -147,11 +152,23 @@ def batches(deployment: str, entries: list):
     tail = ""
     for entry in entries:
         key = identity(entry)
-        entry["deployment"] = deployment
-        # Vector's HTTP source sets its own `timestamp`; the entry's own time
-        # travels under this name and becomes the log's time there.
-        entry["convexTimestamp"] = entry.pop("timestamp", None)
-        line = json.dumps(entry, separators=(",", ":"), ensure_ascii=False).encode() + b"\n"
+        # Rebuild before posting, including on retries. Convex errors,
+        # arguments, identifiers (HTTP paths) and console output may be content.
+        event = {
+            "deployment": deployment,
+            "failed": entry.get("error") is not None,
+        }
+        for field in ("timestamp", "executionTime"):
+            if type(entry.get(field)) in (int, float):
+                event["convexTimestamp" if field == "timestamp" else field] = entry[field]
+        if entry.get("kind") in ("Completion", "Progress"):
+            event["kind"] = entry["kind"]
+        if entry.get("udfType") in ("Query", "Mutation", "Action", "HttpAction"):
+            event["udfType"] = entry["udfType"]
+        execution = entry.get("executionId")
+        if isinstance(execution, str):
+            event["executionHash"] = hashlib.sha256(execution.encode()).hexdigest()
+        line = json.dumps(event, separators=(",", ":"), ensure_ascii=False).encode() + b"\n"
         if lines and (len(lines) >= SHIP_BATCH or size + len(line) > BATCH_BYTES):
             yield b"".join(lines), len(lines), tail
             lines, size = [], 0

@@ -10,7 +10,8 @@
   # compose-services nixos/hosts/history/README.md, "Install").
   query = 8427;
   victoriametrics = 8428;
-  victorialogs = 9428;
+  victorialogs = 9428; # security and pre-split history
+  operationalLogs = 9430;
   nodeExporter = 9100;
   # The history host's restic repository: a bucket of black's Garage,
   # reached over the tailnet through a proxy on black (history-shipping.nix,

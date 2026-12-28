@@ -12,10 +12,9 @@
 # way in; Traefik denies /metrics on every other host
 # (traefik/dynamic/metrics-deny.yml).
 x-logging: &logging
-  driver: json-file
+  driver: journald
   options:
-    max-size: "20m"
-    max-file: "5"
+    tag: "{{.Name}}"
 
 x-otelcol-image: &otelcol-image
   # opentelemetry-collector-contrib 0.166.0 (2026-11-25), by digest.
