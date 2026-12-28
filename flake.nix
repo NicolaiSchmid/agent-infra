@@ -90,6 +90,7 @@
         ./hosts/forge/lawn-media-worker.nix
         ./hosts/forge/tdarr-node.nix
         ./hosts/forge/prometheus-vm.nix
+        ./hosts/forge/prometheus-client.nix
       ];
     };
 
