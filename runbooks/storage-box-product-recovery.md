@@ -548,26 +548,109 @@ record the deletion in the drill receipt.
 
 ## After a production restore: delete again what was deleted
 
-MODUS's DSFA (section 2.5) promises: when a backup is played back, data deleted
-since that backup is deleted again before the platform is used. There is no
-deletion journal outside the database yet (decision of Nicolai Schmid,
-2026-12-15: runbook only for now; `.plans/2026-12-15-retention-jobs.md` in
-NicolaiSchmid/june). Before reopening a restored deployment that holds firm data:
+MODUS's DSFA section 2.5 requires repeating deletions before the restored
+platform is used. **Keep traffic closed until the guard below succeeds.**
+This is a proposed operator procedure for june-prod, the deployment with firm
+data. The hook is off and the external collector is unprovisioned. Existing
+archives lack anchors and cannot pass. An isolated drill, manual comparison
+or successful import alone never authorizes reopening.
 
-1. Note the backup's export timestamp (`manifest.json`, `export_ts`); everything
-   deleted after it is back.
-2. Collect the deletions since then: requests to privacy@modusservice.com and
-   their confirmations, member removals and firm deletions done by MODUS, and any
-   deletion receipts June keeps outside the restored database.
-3. Repeat each one on the restored deployment, through the same June function that
-   ran it the first time, and note it in the incident record.
-4. Only then let traffic back in.
+### Prepare before activating anchored backups
 
-Known gap: a deletion a user made in June themselves after the backup (a
-conversation, a file, a memory) leaves no record outside the restored database,
-so step 2 cannot find it unless the previous database is still readable. Then
-compare it with the restored one. An off-server deletion journal closes this
-gap; it is not built.
+1. Deploy and test June's transactional deletion journal, internal
+   `deletionRecovery:anchor` mutation, `deletionRecovery:page` query and matching
+   `scripts/deletion-recovery/operator.ts` in isolation first. Confirm the
+   journal retains every link for the full 30 days, including concurrent
+   deletions during export. Confirm the source reports
+   `https://june-prod.convex.modusservice.com`. Test replay and its verification
+   on a disposable restore with no external side effects.
+2. Provision an independent recovery host outside Black and Atlas. Pin reviewed
+   June and agent-infra checkouts at `/opt/june` and `/opt/agent-infra`. Preinstall
+   June dependencies, pnpm, Node, age, OpenSSH and Python 3.11+ on the service
+   PATH. Synchronize clocks. Give the dedicated `june-recovery` account the
+   source admin key in a private runtime file and the verified age recipient
+   file from the service below. Treat this account as production admin.
+   Escrow the decryption identity separately, off both machines.
+3. Maintain an authenticated loopback-only forward from 127.0.0.1:13220
+   to Black's 127.0.0.1:13220. Configure a separate pinned SSH alias
+   `june-anchor-index` with a dedicated key restricted on Black to
+   `restrict,command="cat /var/lib/product-backup/deletion-anchors.json"`.
+   Allow that command to read the index. Grant no shell or forwarding to
+   this key. The index contains backup identifiers, hashes and anchor IDs.
+4. Stage [the service](../scripts/storage-box/june-deletion-collector.service)
+   and [timer](../scripts/storage-box/june-deletion-collector.timer) in
+   `/etc/systemd/system` on that host. Test the complete path with fixtures,
+   including interruption, rotation, identity recovery and the cutover hook.
+   Arrange independent alerts for failed runs, missing hourly success for
+   two hours and missing expected backups. Measure capacity for up to 30
+   daily ledgers plus retries and staging, and verify refresh finishes in
+   50 minutes. Each run reads the full journal from each retained anchor.
+5. Only after these prerequisites and separate change approval, enable
+   `deletionRecovery` in Black's [backup job](../hosts/black/convex.nix).
+   Each june-prod backup must obtain a fresh anchor before requesting export.
+   Borg success publishes the manifest binding to the index. Verify the
+   first anchored backup, then on the external host run
+   `systemctl daemon-reload && systemctl start june-deletion-collector.service && systemctl enable --now june-deletion-collector.timer`.
+   Confirm all retained anchored archives have matching receipts. A failed
+   index publication needs investigation even if Borg created the archive.
+
+Each refresh replaces the receipt only after checking the new ciphertext
+digest, time and nondecreasing count. It removes superseded ciphertext and
+expires directories at the first run 30 days after backup start, even if SSH
+fails. Black trims index metadata on successful backups. The guard rejects
+expired backups even if a newest copy survives retention. Investigate missed
+runs and remove stale copies after outages. Do not snapshot the collector
+state into a longer retention tier.
+
+### Mandatory promotion procedure
+
+Keep the source and restore separate. On the external operator, stop traffic,
+workers, scheduled jobs and all other writers to the source. Drain in-flight
+transactions and confirm the freeze independently. Keep the source readable.
+Use the authenticated extracted manifest of the selected backup. Run from
+the pinned June root as the collector account with a new private bundle path.
+
+```bash
+cd /opt/june
+python3 /opt/agent-infra/scripts/storage-box/deletion_recovery.py freeze \
+  13220 /run/june-recovery/source-key /etc/june-recovery/recipient \
+  /var/lib/june-deletion "$new_bundle" "$manifest"
+```
+
+Record the printed receipt SHA256 directly in the independent incident record
+with the archive ID, freeze time, operator and source isolation evidence.
+The receipt binds the ciphertext hash, backup and freeze cutoff. Transfer the
+bundle separately. A routine hourly copy cannot prove the final interval.
+If the source is lost before the final collection, coverage is incomplete,
+or any writes resume, **stop**. A new freeze and collection are required.
+
+On an isolated host import that exact verified ZIP as above. Deploy the
+reviewed June replay functions, configure the expected source identity as
+required by June, and ensure the isolated port has no tunnel to production.
+Keep workers, egress and ingress blocked. Reconcile privacy requests, staff
+actions, membership and firm removals, external identities, files and other
+stores against independent receipts. Repeat outstanding actions safely and
+verify the results. Unattributed data or unresolved requests block cutover.
+
+Make the reviewed site-specific cutover executable the only authorized route
+to reopen. It receives the isolated port as its last argument and must check
+the incident approvals, continued freeze and target identity before routing.
+No such routing permission or executable is provisioned here. Run from the
+pinned June root with the digest from the incident record, never from the
+transferred bundle.
+
+```bash
+cd /opt/june
+python3 /opt/agent-infra/scripts/storage-box/deletion_recovery.py promote \
+  "$isolated_port" "$isolated_key_file" "$bundle" "$identity_file" \
+  "$restore_directory" "$recorded_receipt_sha256" /usr/local/sbin/june-cutover
+```
+
+The guard verifies the receipt, archive binding, ZIP, ciphertext and coverage,
+then calls June replay and invokes cutover only on verified success. Any
+failure requires continued isolation and investigation, including checking
+for partial changes. Record the result privately. Remove temporary bundles,
+keys and disposable restores after use and before the 30-day cutoff.
 
 ## Implementation validation
 

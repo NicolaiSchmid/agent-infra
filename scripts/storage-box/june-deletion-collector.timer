@@ -1,0 +1,9 @@
+[Unit]
+Description=Collect each retained June deletion ledger hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

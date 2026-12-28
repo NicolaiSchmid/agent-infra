@@ -256,6 +256,8 @@ def main():
     p.add_argument('deployment')
     p.add_argument('zip', type=Path)
     p.add_argument('export_ts')
+    p.add_argument('--deletion-anchor')
+    p.add_argument('--started-ms', type=int)
     for name in ('state', 'secrets', 'config'):
         p.add_argument('--' + name, required=True, type=Path)
     p.add_argument('--capture-runtime', action='store_true')
@@ -272,6 +274,11 @@ def main():
     if repository['encryption']['mode'] != 'repokey-blake2':
         raise ValueError('repository must use repokey-blake2 encryption')
     metrics = inspect_export(a.zip)
+    if a.deletion_anchor is not None or a.started_ms is not None:
+        if (a.deployment != 'june-prod' or not a.started_ms or
+                not re.fullmatch(r'[a-zA-Z0-9_-]+', a.deletion_anchor or '')):
+            raise ValueError('invalid deletion anchor')
+        metrics.update(deletion_anchor=a.deletion_anchor, started_ms=a.started_ms)
     # A stable filename permits dedup across exports; ZIP compression may still
     # defeat chunk reuse. Borg's actual statistics, not assumptions, size retention.
     with tempfile.TemporaryDirectory(dir=a.zip.parent) as directory:
@@ -385,6 +392,16 @@ def archive_payload(work, files, series, metrics, state, age_recipient_file):
     receipt = dict(metrics, archive=archive, completed_at=time.time(),
                    public_key_payload=bool(age_recipient_file),
                    borg=json.loads(result.stdout))
+    if 'deletion_anchor' in metrics:
+        # Publish only after Borg succeeds, under the same writer lock.
+        index = state / 'deletion-anchors.json'
+        entries = json.loads(index.read_text()) if index.exists() else []
+        entries.append({k: metrics[k] for k in
+                        ('deployment', 'export_ts', 'sha256', 'deletion_anchor', 'started_ms')})
+        cutoff = time.time_ns() // 1_000_000 - 30 * 86400000
+        staged = index.with_suffix('.tmp')
+        staged.write_text(json.dumps([e for e in entries if e['started_ms'] > cutoff]))
+        staged.replace(index)
     target = state / (series + '.json')
     temporary = target.with_suffix('.tmp')
     temporary.write_text(json.dumps(receipt))

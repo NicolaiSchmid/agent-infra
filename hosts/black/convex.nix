@@ -170,7 +170,11 @@
     '';
   };
 
-  backup = name: d:
+  # Enable only after the June journal and external operator are ready.
+  deletionRecovery = false;
+  backup = name: d: let
+    anchored = deletionRecovery && name == "june-prod" && config.services.productBackup.enable;
+  in
     pkgs.writeShellApplication {
       name = "convex-${name}-backup";
       runtimeInputs = with pkgs; [curl jq rclone coreutils gawk];
@@ -186,6 +190,13 @@
           RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" \
           RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
         dest=garage:${name}-backups/daily
+
+        ${lib.optionalString anchored ''
+          started=$(date +%s%3N)
+          anchor=$(curl -fsS -X POST -H "$auth" -H 'content-type: application/json' \
+            -d '{"path":"deletionRecovery:anchor","args":{},"format":"json"}' "$url/api/mutation" |
+            jq -er 'select(.status == "success") | .value | strings | select(test("^[a-zA-Z0-9_-]+$"))')
+        ''}
 
         # What `npx convex export --include-file-storage` does: request a
         # snapshot export, wait for it, download the zip.
@@ -209,7 +220,7 @@
         echo "exported $(stat -c %s "$zip") bytes at $ts"
         offhost_status=0
         ${lib.optionalString config.services.productBackup.enable ''
-          ${config.system.build.productBackupRunner}/bin/product-backup ${name} "$zip" "$ts" || offhost_status=$?
+          ${config.system.build.productBackupRunner}/bin/product-backup ${name} "$zip" "$ts" ${lib.optionalString anchored ''--deletion-anchor "$anchor" --started-ms "$started"''} || offhost_status=$?
         ''}
 
         # 30-day retention, the same as the off-host copy (AVV Anlage 2;

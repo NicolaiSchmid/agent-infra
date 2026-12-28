@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh encrypted June deletion ledgers on the independent recovery host
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=june-recovery
+WorkingDirectory=/opt/june
+StateDirectory=june-deletion
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStartSec=50min
+ExecStart=/usr/bin/env python3 /opt/agent-infra/scripts/storage-box/deletion_recovery.py refresh 13220 /run/june-recovery/source-key /etc/june-recovery/recipient /var/lib/june-deletion
