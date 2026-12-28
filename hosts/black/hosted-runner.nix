@@ -83,6 +83,7 @@
       # owner and persistent paths are fixed here, independently per deployment.
       # The runner takes any digest June admitted from the platform store and
       # verifies it per run; no artifact digest is pinned here.
+      # Polls every 5 s: pickup delay is negligible, and 1.5 s cost ~45k s/week of idle poll mutations.
       jq -e --arg state ${lib.escapeShellArg state} \
         --arg owner ${lib.escapeShellArg "black-${name}"} \
         --arg key "/run/${user}/runner-key" \
@@ -93,7 +94,7 @@
           mode: "target-poll",
           owner: $owner,
           lockDirectory: ($state + "/locks"),
-          pollIntervalMs: 1500,
+          pollIntervalMs: 5000,
           slots: $slots,
           controlPlane: {backend: "june", runnerKeyFile: $key},
           artifact: {source: "store", store: $store, directory: ($state + "/artifact-cache")},

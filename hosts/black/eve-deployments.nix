@@ -5,16 +5,17 @@
 # pins bytes the operator provisions on black. Bump all of them together:
 # runbooks/black-agent-source.md, "Bump the eve-deployments pin".
 {
-  # eve-deployments #137 (the runner reads June's typed target-run-ended code
-  # and ends a cost-cap-stopped delivery as cancelled), on top of #135 and #136.
-  revision = "c8e7bab65e965a8e8c9a57c71edc0830fbe2b36b";
+  # eve-deployments #138 (versioned workflow manifests: the builder forwards
+  # manifest v1 to June, a versioned run reads its input from the first inbox
+  # message and returns its result), on top of #137, #135 and #136.
+  revision = "91a7a7577d2cfdf763d9f0734d93c76c888e0ecf";
   # NAR hash of `git archive <revision>` unpacked (`nix hash path`).
-  sourceHash = "sha256-7sWByJ9vRR7dBeOaThfvWy2hTyZ3VWcotFqKicXGMzg=";
+  sourceHash = "sha256-cdy2cBTtRGBwyNiV/QP/CrCLdtHvQ1CucPwdEYGSeYA=";
   # fetchNpmDeps of that tree's package-lock.json (`prefetch-npm-deps`).
   npmDepsHash = "sha256-I7qC4awVQ9naCwXzqFb2TEqjFMqo280DcrMpSgm/VRg=";
   # The CI run and checksum of the private R2 bundle for the same revision.
   runner = {
-    run = "51888983151";
-    sha256 = "c4bfbf377bf0785372f591fe3c3db5269025d19aff1e4a497488369049eac0a2";
+    run = "52381180403";
+    sha256 = "13e151a6f9d615079d69de442f425557c91948f5394ffa308c7fbce91275580e";
   };
 }
