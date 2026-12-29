@@ -69,8 +69,11 @@
     // lib.optionalAttrs (d ? slice) {
       cgroup_parent = "${d.slice}.slice";
       memswap_limit = d.memory;
-      pids_limit = d.pids;
     }
+    # Every entry sets pids, sliced or not: a backend without a limit can
+    # take the whole host's (76050), and the isolate cap (MAX_ISOLATE_WORKERS
+    # in convex/compose.yaml) sits below 256.
+    // {pids_limit = d.pids;}
     // lib.optionalAttrs (privateNetworks name != []) {
       # Compose merges these with the template's networks.
       networks = lib.genAttrs (privateNetworks name) (_: {});
