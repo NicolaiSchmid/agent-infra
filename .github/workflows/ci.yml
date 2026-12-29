@@ -44,6 +44,12 @@ jobs:
             -v "$PWD/hosts/black/metrics/rewrite.conf:/etc/nginx/nginx.conf:ro" \
             -v "$PWD/hosts/black/metrics/vmhistogram.conf:/etc/nginx/vmhistogram.conf:ro" \
             "$image" nginx -t
+      - name: Check the nginx configuration in front of the Docker socket
+        run: |
+          image=$(sed -n 's/^ *image: *\(nginx.*\)/\1/p' hosts/black/metrics/compose.yaml | head -n 1)
+          docker run --rm \
+            -v "$PWD/hosts/black/metrics/docker-api.conf:/etc/nginx/nginx.conf:ro" \
+            "$image" nginx -t
 
   nix:
     # Atlas includes large tool bundles; use the organization's Linux runner pool.

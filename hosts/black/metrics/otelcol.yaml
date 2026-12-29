@@ -95,6 +95,20 @@ receivers:
           honor_labels: true
           static_configs:
             - targets: ["host.docker.internal:13302"]
+  # The Convex backend containers' task (pids) count against their pids
+  # limit, which a backend's threads exhaust before its memory (june
+  # repository, .plans/2026-12-28-convex-reuse-context.md). Through nginx in
+  # front of the Docker socket, which passes only these reads
+  # (docker-api.conf). The receiver reads every running container; the
+  # filter below keeps only the Convex backends' two pids figures.
+  docker_stats:
+    endpoint: tcp://docker-api:2375
+    api_version: "1.44"
+    collection_interval: 30s
+    timeout: 10s
+    metrics:
+      container.pids.count: {enabled: true}
+      container.pids.limit: {enabled: true}
   host_metrics:
     root_path: /hostfs
     collection_interval: 15s
@@ -189,6 +203,26 @@ processors:
       - context: datapoint
         statements:
           - set(attributes["deployment"], "black") where attributes["deployment"] == nil
+  # Only the Convex backends' pids count and limit, labelled like the
+  # Convex metrics (deployment="june-prod" from convex-june-prod-backend-1).
+  # Every resource attribute goes: container ids and image digests change
+  # with each start and say nothing the deployment does not.
+  filter/containers:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'not IsMatch(name, "^container\\.pids\\.(count|limit)$")'
+        - 'not IsMatch(resource.attributes["container.name"], "^convex-[a-z0-9-]+-backend-1$")'
+  transform/containers:
+    error_mode: ignore
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(attributes["deployment"], resource.attributes["container.name"])
+          - replace_pattern(attributes["deployment"], "^convex-(.+)-backend-1$", "$${1}")
+      - context: resource
+        statements:
+          - delete_matching_keys(attributes, ".*")
   batch: {}
 
 exporters:
@@ -225,6 +259,10 @@ service:
     metrics/self:
       receivers: [prometheus/self, prometheus/shippers]
       processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    metrics/containers:
+      receivers: [docker_stats]
+      processors: [memory_limiter, filter/containers, transform/containers, batch]
       exporters: [prometheus]
     metrics/host:
       receivers: [host_metrics, prometheus/hostnet]
