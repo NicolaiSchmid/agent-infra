@@ -13,13 +13,17 @@ docker run -d --rm --name "$name" --read-only --tmpfs /tmp -p 127.0.0.1::8080 \
 trap 'docker stop "$name" >/dev/null' EXIT
 port=$(docker port "$name" 8080/tcp | head -1 | sed 's/.*://')
 base=http://127.0.0.1:$port
-for _ in $(seq 50); do curl -fs -o /dev/null -H 'Host: apis.junepartner.com' "$base/.well-known/oauth-protected-resource/mcp" && break; sleep 0.2; done
+for _ in $(seq 50); do curl -fs -o /dev/null "$base/healthz" && break; sleep 0.2; done
 
 fail=0
 check() { # description, expected, actual
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected [$2], got [$3]"; fail=1; fi
 }
-for host in $(jq -r '.services.nginx.labels[] | select(test("routers.*rule=")) | capture("Host\\(`(?<h>[^`]+)`\\)").h' "$compose"); do
+hosts=$(jq -r '.services.nginx.labels[] | select(test("routers.*rule=")) | capture("Host\\(`(?<h>[^`]+)`\\)").h' "$compose" | sort | tr '\n' ' ')
+# Every June production host must have its router; an empty list would
+# otherwise skip every check below.
+check "routed hosts" "apis.junepartner.com june-http.convex.modusservice.com mcp.junepartner.com " "$hosts"
+for host in $hosts; do
   meta=$(curl -s -H "Host: $host" "$base/.well-known/oauth-protected-resource/mcp")
   check "$host metadata" \
     "{\"resource\":\"https://$host/mcp\",\"authorization_servers\":[\"https://miraculous-value-31.authkit.app\"],\"bearer_methods_supported\":[\"header\"],\"scopes_supported\":[]}" "$meta"
@@ -31,5 +35,6 @@ for host in $(jq -r '.services.nginx.labels[] | select(test("routers.*rule=")) |
   done
 done
 check "unknown host" "404" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: example.com' "$base/.well-known/oauth-protected-resource/mcp")"
+check "health check" "200|0" "$(curl -s -o /dev/null -w '%{http_code}|%{size_download}' "$base/healthz")"
 check "other path" "404" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: apis.junepartner.com' "$base/health")"
 exit $fail

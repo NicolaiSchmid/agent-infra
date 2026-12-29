@@ -62,10 +62,20 @@
       uwsgi_temp_path /tmp/uwsgi;
       scgi_temp_path /tmp/scgi;
 
-      # Traefik sends only the hosts above; anything else is a mistake.
+      # Traefik sends only the hosts above; anything else is a mistake. The
+      # container's health check comes here too (no Host header), unlogged,
+      # so it never counts as discovery traffic.
       server {
         listen 8080 default_server;
-        return 404 $no_body;
+
+        location = /healthz {
+          access_log off;
+          return 200 $no_body;
+        }
+
+        location / {
+          return 404 $no_body;
+        }
       }
 
       server {
@@ -120,7 +130,7 @@
       cpus = 0.25;
       pids_limit = 16;
       healthcheck = {
-        test = ["CMD" "wget" "-q" "-O" "/dev/null" "--header" "Host: ${builtins.head hosts}" "http://127.0.0.1:8080/.well-known/oauth-protected-resource/mcp"];
+        test = ["CMD" "wget" "-q" "-O" "/dev/null" "http://127.0.0.1:8080/healthz"];
         interval = "30s";
         start_period = "5s";
       };
