@@ -2,10 +2,13 @@
 # the three requests every MCP client sends when it connects and that need no
 # backend, ahead of June's routes (priority 5000; routes-api's routes sit
 # around 1000, the metrics deny at 100000):
-# - GET and DELETE /mcp: 405, `Allow: POST`, no body (June's MCP is
-#   stateless and offers no SSE stream);
-# - GET /.well-known/oauth-protected-resource/mcp: the RFC 9728 metadata.
-# Everything else on these hosts, POST /mcp above all, still goes to Convex.
+# - GET and DELETE on the MCP path: 405, `Allow: POST`, no body (June's MCP
+#   is stateless and offers no SSE stream);
+# - GET on the RFC 9728 metadata path: the metadata.
+# The MCP path is /mcp, on mcp.junepartner.com `/` (rewritten to Convex's /mcp
+# by traefik/dynamic/june-mcp-root.yml), the metadata path the RFC's
+# /.well-known/oauth-protected-resource plus it (`/` adds nothing).
+# Everything else on these hosts, POST above all, still goes to Convex.
 # Each answer used to cost a Convex HTTP action (~0.24 s floor, ~10,000 a
 # week in 2026-12). Plan and numbers: NicolaiSchmid/june,
 # .plans/2026-12-28-mcp-host-and-discovery.md.
@@ -28,17 +31,50 @@
   pkgs,
   ...
 }: let
-  # June production's public HTTP-action hosts, each with its own router so a
-  # host without DNS cannot hold up the others' certificates. They must stay
-  # within June's claims in routes.nix.
+  # June production's public HTTP-action hosts and the path of the MCP
+  # endpoint on each, one router per host so a host without DNS cannot hold
+  # up the others' certificates. They must stay within June's claims in
+  # routes.nix.
   hosts = [
-    "apis.junepartner.com"
-    "june-http.convex.modusservice.com"
-    "mcp.junepartner.com"
+    {
+      host = "apis.junepartner.com";
+      path = "/mcp";
+    }
+    {
+      host = "june-http.convex.modusservice.com";
+      path = "/mcp";
+    }
+    {
+      host = "mcp.junepartner.com";
+      path = "/";
+    }
   ];
   authkitOrigin = "https://miraculous-value-31.authkit.app";
 
-  metadata = ''{"resource":"https://$host/mcp","authorization_servers":["${authkitOrigin}"],"bearer_methods_supported":["header"],"scopes_supported":[]}'';
+  metadataPath = path: "/.well-known/oauth-protected-resource${lib.removeSuffix "/" path}";
+  metadata = path: ''{"resource":"https://$host${path}","authorization_servers":["${authkitOrigin}"],"bearer_methods_supported":["header"],"scopes_supported":[]}'';
+  # One server block per MCP path, for the hosts that use it.
+  server = path: ''
+    server {
+      listen 8080;
+      server_name ${lib.concatMapStringsSep " " (h: h.host) (lib.filter (h: h.path == path) hosts)};
+
+      location = ${path} {
+        add_header Allow POST always;
+        return 405 $no_body;
+      }
+
+      location = ${metadataPath path} {
+        default_type application/json;
+        add_header Cache-Control "public, max-age=3600" always;
+        return 200 '${metadata path}';
+      }
+
+      location / {
+        return 404 $no_body;
+      }
+    }
+  '';
   nginxConf = pkgs.writeText "mcp-discovery-nginx.conf" ''
     worker_processes 1;
     pid /tmp/nginx.pid;
@@ -80,32 +116,17 @@
         }
       }
 
-      server {
-        listen 8080;
-        server_name ${lib.concatStringsSep " " hosts};
-
-        location = /mcp {
-          add_header Allow POST always;
-          return 405 $no_body;
-        }
-
-        location = /.well-known/oauth-protected-resource/mcp {
-          default_type application/json;
-          add_header Cache-Control "public, max-age=3600" always;
-          return 200 '${metadata}';
-        }
-
-        location / {
-          return 404 $no_body;
-        }
-      }
+      ${lib.concatMapStrings server (lib.unique (map (h: h.path) hosts))}
     }
   '';
 
-  router = i: host: let
+  router = i: {
+    host,
+    path,
+  }: let
     name = "mcp-discovery-${toString i}";
   in [
-    "traefik.http.routers.${name}.rule=Host(`${host}`) && ((Path(`/mcp`) && (Method(`GET`) || Method(`DELETE`))) || (Path(`/.well-known/oauth-protected-resource/mcp`) && Method(`GET`)))"
+    "traefik.http.routers.${name}.rule=Host(`${host}`) && ((Path(`${path}`) && (Method(`GET`) || Method(`DELETE`))) || (Path(`${metadataPath path}`) && Method(`GET`)))"
     "traefik.http.routers.${name}.entrypoints=websecure"
     "traefik.http.routers.${name}.priority=5000"
     "traefik.http.routers.${name}.tls.certresolver=letsencrypt"

@@ -24,16 +24,22 @@ hosts=$(jq -r '.services.nginx.labels[] | select(test("routers.*rule=")) | captu
 # otherwise skip every check below.
 check "routed hosts" "apis.junepartner.com june-http.convex.modusservice.com mcp.junepartner.com " "$hosts"
 for host in $hosts; do
-  meta=$(curl -s -H "Host: $host" "$base/.well-known/oauth-protected-resource/mcp")
+  # The MCP endpoint's path on each host; mcp.junepartner.com serves it at `/`.
+  case $host in mcp.junepartner.com) path=/ meta_path=/.well-known/oauth-protected-resource ;;
+    *) path=/mcp meta_path=/.well-known/oauth-protected-resource/mcp ;;
+  esac
+  meta=$(curl -s -H "Host: $host" "$base$meta_path")
   check "$host metadata" \
-    "{\"resource\":\"https://$host/mcp\",\"authorization_servers\":[\"https://miraculous-value-31.authkit.app\"],\"bearer_methods_supported\":[\"header\"],\"scopes_supported\":[]}" "$meta"
+    "{\"resource\":\"https://$host$path\",\"authorization_servers\":[\"https://miraculous-value-31.authkit.app\"],\"bearer_methods_supported\":[\"header\"],\"scopes_supported\":[]}" "$meta"
   check "$host metadata headers" "application/json|public, max-age=3600" \
-    "$(curl -s -o /dev/null -w '%{content_type}|%header{cache-control}' -H "Host: $host" "$base/.well-known/oauth-protected-resource/mcp")"
+    "$(curl -s -o /dev/null -w '%{content_type}|%header{cache-control}' -H "Host: $host" "$base$meta_path")"
   for method in GET DELETE; do
-    check "$host $method /mcp" "405|POST|0" \
-      "$(curl -s -o /dev/null -w '%{http_code}|%header{allow}|%{size_download}' -X "$method" -H "Host: $host" "$base/mcp")"
+    check "$host $method $path" "405|POST|0" \
+      "$(curl -s -o /dev/null -w '%{http_code}|%header{allow}|%{size_download}' -X "$method" -H "Host: $host" "$base$path")"
   done
 done
+# On the root host the /mcp forms are Convex's, never nginx's.
+check "mcp.junepartner.com /mcp" "404" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: mcp.junepartner.com' "$base/mcp")"
 check "unknown host" "404" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: example.com' "$base/.well-known/oauth-protected-resource/mcp")"
 check "health check" "200|0" "$(curl -s -o /dev/null -w '%{http_code}|%{size_download}' "$base/healthz")"
 check "other path" "404" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: apis.junepartner.com' "$base/health")"
