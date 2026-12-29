@@ -15,10 +15,12 @@
 # June's AUTHKIT_DOMAIN (June's Convex environment). When either changes,
 # change authkitOrigin or the body here. The status pager compares this answer
 # with Convex's own on june-prod-site.convex.modusservice.com, which this
-# router leaves alone, and pages on drift.
+# router leaves alone, and reports a drift in its daily digest.
 #
 # The access log carries time, method, host, path, status and user agent;
-# never the client address or any credential. It reaches history with every
+# never the client address or any credential. The error log keeps only
+# `crit` and worse: below that nginx writes the full request line, query
+# string included, for every rejected request. Both reach history with every
 # container's output (history-shipping.nix), stream mcp-discovery-nginx-1.
 {stateDir}: {
   config,
@@ -40,7 +42,7 @@
   nginxConf = pkgs.writeText "mcp-discovery-nginx.conf" ''
     worker_processes 1;
     pid /tmp/nginx.pid;
-    error_log /dev/stderr warn;
+    error_log /dev/stderr crit;
 
     events {
       worker_connections 256;
