@@ -6,12 +6,13 @@
 # (convex/compose.yaml) lives in its entry here, and `nixos-rebuild switch`
 # is the only way it reaches black (convex.nix removes hand-made systemd
 # overrides on activation). Per entry:
-# - cloudPort, sitePort, memory, cpus: required;
+# - cloudPort, sitePort, memory, cpus, pids: required (pids is the
+#   container's pids_limit; a sliced entry's slice gets twice that);
 # - image: replaces the template's backend image;
 # - environment: added to or replacing the template's backend environment;
 # - slice: runs the backend in its own <slice>.slice with the entry's memory,
-#   cpus and pids (all three hard limits), outside the shared client-data
-#   slice (client-data.nix).
+#   cpus and pids as hard limits, outside the shared client-data slice
+#   (client-data.nix).
 {
   # One hostname per origin under this domain, each with its own DNS
   # record in NicolaiSchmid/dns (no wildcard).
@@ -98,12 +99,15 @@
       sitePort = 13231;
       memory = "1536m";
       cpus = "0.5";
+      # 2026-12-29: 28 (dev) and 41 (prod) at most over 3 h; none was set.
+      pids = 256;
     };
     modus-gateway-prod = {
       cloudPort = 13240;
       sitePort = 13241;
       memory = "1536m";
       cpus = "1";
+      pids = 256;
       # Prometheus /metrics for the status checker, as for june-prod.
       environment.DISABLE_METRICS_ENDPOINT = "false";
     };

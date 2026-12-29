@@ -100,7 +100,14 @@ services:
     healthcheck:
       test: curl -f http://localhost:3210/version
       interval: 5s
-      start_period: 10s
+      # june-prod needs about 30 s to answer /version after a recreate
+      # (search index bootstrap). With 10 s, three failed checks marked it
+      # unhealthy at about 25 s, `compose up --wait` exited 1 and every
+      # switch that recreated it reported "Failed to reload" although the
+      # backend came up healthy seconds later (2026-12-28, 2026-12-29).
+      # Failures inside the start period don't count; a passing check
+      # still marks the container healthy at once.
+      start_period: 120s
     mem_limit: ${CONVEX_MEMORY:?}
     cpus: ${CONVEX_CPUS:?}
 
