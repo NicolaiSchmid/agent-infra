@@ -90,6 +90,23 @@ interfaces. It serves port 13302, which the firewall accepts only from the
 project's `metrics0` bridge and drops on the tailnet; the main collector
 reads it through `host.docker.internal` and exports it with the rest.
 
+**Container pids.** The Convex backend containers' task count and pids
+limit come from the Docker API (`docker_stats` in `otelcol.yaml`, decided
+by Nicolai Schmid on 2026-12-29). The collector never sees the socket:
+nginx (`metrics/docker-api.conf`, service `docker-api`, on an internal
+network only the collector joins) passes GET and HEAD on `/_ping`,
+`/version`, `/containers/json`, `/containers/<id>/json`,
+`/containers/<id>/stats` and `/events`, and answers 403 to everything else.
+nginx runs as its image's user with black's `docker` group, not as root.
+The receiver reads every running container, and a container's inspection
+carries its environment; the receiver exports none of it
+(`env_vars_to_metric_labels` is not set), and `filter/containers` keeps
+only `container.pids.count` and `container.pids.limit` of the containers
+named `convex-<deployment>-backend-1`, labelled `deployment` and stripped of
+every resource attribute (container ids, image digests). The collector
+logs a one-time warning that the TCP connection to the Docker API is
+unauthenticated; the connection never leaves the internal network.
+
 Convex serves `/metrics` on both of its ports, ahead of any HTTP action.
 Traefik's `convex-metrics-deny` router answers 403 for `/metrics` on every
 public host, so no Convex hostname or custom domain exposes it. Only
@@ -105,6 +122,7 @@ key.
 | Convex counters | `<name>` (most end in `_total`) | Gauges holding the cumulative count |
 | Both | Restart at zero when their backend restarts; a decrease is a reset | |
 | Host, `deployment="black"` | `system_cpu_*` (time and utilization per CPU and state, frequency, counts, load averages), `system_memory_*` and `system_linux_memory_*` (usage, utilization, limit, hugepages, dirty, shared), `system_disk_*` (io, io_time, operations, operation_time, pending, merged, weighted_io_time), `system_filesystem_*`, `system_network_*` (io, packets, errors, dropped, connections, conntrack), `system_paging_*`, `system_processes_*` | Every metric of the scrapers, optional ones included |
+| Convex backend containers, `deployment="june-prod"`, `"june-dev"`, `"modus-gateway-prod"`, `"modus-gateway-dev"` | `container_pids_count`, `container_pids_limit` | Every 30 seconds. The container's task (thread) count and its `pids_limit` (`hosts/black/convex/deployments.nix`); the slice's `TasksMax` is larger, so the container limit binds first |
 | Collector, `deployment="black"` | `otelcol_*`: receiver, processor (refusals, cardinality guard), exporter, process | Their own types and labels; not through the Convex pipeline |
 | Scrape health | `up`, `scrape_duration_seconds`, `scrape_samples_*`, `scrape_series_added`, `target_info` | `up{deployment="june-prod"}` 0 = that backend did not answer; `up{job="hostnet"}` 0 = no network counters |
 
@@ -134,7 +152,7 @@ series each (93,000 exported) peaked at 650 MiB resident while being
 scraped, 64 ms per backend scrape, nothing refused. So the collector gets
 896m (`GOMEMLIMIT` 720 MiB, memory limiter 720 MiB with a 144 MiB spike
 allowance: above 576 MiB it refuses a scrape rather than grow), the
-network sidecar 64m, nginx 32m, `metrics.slice` 1280M hard with no swap and
+network sidecar 64m, two nginx 32m each, `metrics.slice` 1280M hard with no swap and
 75% of one CPU, shared with the history shippers (vmagent 160M, Vector
 192M, the two function log pollers 128M each). At the expected size the collector should sit near 250 to
 300 MiB. All three are the first to go in a host-wide OOM.
@@ -191,6 +209,7 @@ curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep '^
 curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -c '_vmbucket{'
 curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -vc '^#'
 curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep -E 'client_version=|_id="' | head   # nothing
+curl -s -H "Authorization: Bearer $key" http://127.0.0.1:13300/metrics | grep '^container_pids_'   # next to: docker stats --no-stream --format '{{.Name}} {{.PIDs}}'
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:13300/metrics   # 401
 docker stats --no-stream black-metrics-otelcol-1
 ```

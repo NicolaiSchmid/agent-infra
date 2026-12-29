@@ -7,7 +7,10 @@
 # - rewrite, nginx, through which it reads the Convex backends on
 #   traefik-public (rewrite.conf);
 # - hostnet, a second collector in the host's network namespace for black's
-#   network counters, which otelcol reads through host-gateway on metrics0.
+#   network counters, which otelcol reads through host-gateway on metrics0;
+# - docker-api, nginx in front of the Docker socket that passes only the
+#   reads otelcol's docker_stats receiver makes (docker-api.conf), on an
+#   internal network of its own that only otelcol joins.
 # Loopback port 13300 for checks on the host. The bearer key is the only
 # way in; Traefik denies /metrics on every other host
 # (traefik/dynamic/metrics-deny.yml).
@@ -20,11 +23,15 @@ x-otelcol-image: &otelcol-image
   # opentelemetry-collector-contrib 0.166.0 (2026-11-25), by digest.
   image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
 
+x-nginx-image: &nginx-image
+  # nginx in front of Convex's /metrics and of the Docker socket.
+  image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+
 services:
   # Makes Convex's /metrics readable for the collector (rewrite.conf). Reached
   # only by the collector, on this project's own network.
   rewrite:
-    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    <<: *nginx-image
     restart: unless-stopped
     logging: *logging
     oom_score_adj: 1000
@@ -38,6 +45,27 @@ services:
     mem_limit: 32m
     memswap_limit: 32m
     cpus: 0.25
+    pids_limit: 16
+
+  # The Docker API for docker_stats, GET only and only the paths it reads
+  # (docker-api.conf). The socket is root:docker 0660, so nginx runs as the
+  # image's nginx user with the host's docker group, never as root.
+  docker-api:
+    <<: *nginx-image
+    restart: unless-stopped
+    logging: *logging
+    oom_score_adj: 1000
+    user: "101:${METRICS_DOCKER_GID:?}"
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ${METRICS_DOCKER_API_CONFIG:?}:/etc/nginx/nginx.conf:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+    cgroup_parent: metrics.slice
+    mem_limit: 32m
+    memswap_limit: 32m
+    cpus: 0.1
     pids_limit: 16
 
   hostnet:
@@ -79,8 +107,8 @@ services:
     extra_hosts:
       # hostnet, in the host's network namespace.
       - host.docker.internal:host-gateway
-    depends_on: [rewrite, hostnet]
-    networks: [default, traefik-public]
+    depends_on: [rewrite, hostnet, docker-api]
+    networks: [default, traefik-public, docker-api]
     labels:
       - "traefik.enable=true"
       - "traefik.instance=main"
@@ -104,5 +132,8 @@ networks:
       # A fixed name, so the host firewall can accept hostnet's port from
       # this network only (metrics.nix).
       com.docker.network.bridge.name: metrics0
+  # docker-api and otelcol only, no route out.
+  docker-api:
+    internal: true
   traefik-public:
     external: true

@@ -14,10 +14,14 @@
 # - metrics.slice, outside client-data.slice: a hard ceiling of its own, so
 #   the collector cannot add to the Convex backends' memory pressure. Shared
 #   with the history shippers (history-shipping.nix). Each part has its own
-#   limit (collector 896m, network sidecar 64m, nginx 32m, vmagent 160M,
+#   limit (collector 896m, network sidecar 64m, two nginx 32m each, vmagent 160M,
 #   Vector 192M, two log pollers 128M each); measured use is far below their
 #   sum, so the slice sits under it. Sizing: runbooks/black-metrics.md,
 #   "Series count and resources".
+# - The Convex backend containers' pids count and limit (docker_stats in
+#   otelcol.yaml) through nginx in front of the Docker socket, GET only and
+#   only the paths the receiver reads (metrics/docker-api.conf). Decided by
+#   Nicolai Schmid on 2026-12-29.
 # - Port 13302: the network sidecar in the host's namespace
 #   (metrics/otelcol-hostnet.yaml), accepted only from the project's
 #   metrics0 bridge and refused on the tailnet.
@@ -40,6 +44,8 @@
     METRICS_REWRITE_CONFIG=${./metrics/rewrite.conf}
     METRICS_REWRITE_INCLUDE=${./metrics/vmhistogram.conf}
     METRICS_HOSTNET_CONFIG=${./metrics/otelcol-hostnet.yaml}
+    METRICS_DOCKER_API_CONFIG=${./metrics/docker-api.conf}
+    METRICS_DOCKER_GID=${toString config.users.groups.docker.gid}
     METRICS_MEMORY=896m
   '';
   hostnetPort = 13302;
