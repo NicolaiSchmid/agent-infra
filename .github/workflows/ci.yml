@@ -63,6 +63,10 @@ jobs:
           python3 scripts/hosted-runner-runbook.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/june-alert.test.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/admin-access-log -p 'test_*.py'
+      - name: Test the MCP discovery answers with the pinned nginx
+        run: |
+          compose=$(nix build --no-link --print-out-paths .#nixosConfigurations.black.config.system.build.mcpDiscoveryCompose)
+          scripts/mcp-discovery.test.sh "$compose"
       - name: Test black log routing with the pinned Vector
         run: |
           nix shell --impure --expr 'let p = (builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux; in p.buildEnv {
