@@ -56,6 +56,15 @@ services:
       APPLICATION_MAX_CONCURRENT_MUTATIONS: "32"
       APPLICATION_MAX_CONCURRENT_V8_ACTIONS: "64"
       APPLICATION_MAX_CONCURRENT_NODE_ACTIONS: "32"
+      # Isolate threads. With modules opted into context reuse, the scheduler
+      # starts a new isolate thread whenever every idle one holds another
+      # module's cached context, up to this cap (knobs.rs default 300, above
+      # the container's pids limit in deployments.nix). june-prod reached 244
+      # of 256 pids and crashed on thread creation on 2026-12-29 08:37Z. The
+      # local backend's in-process runner serves one client at 100%, and the
+      # limits above cap concurrent V8 work at 32 + 32 + 64 = 128, so a higher
+      # cap only adds idle threads.
+      MAX_ISOLATE_WORKERS: "128"
       # Dashboard function history is an in-memory, count-bounded ring,
       # separate from Docker stdout rotation. Default upstream: 1,000.
       # 20,000 gives ~6.7 hours at 50 completions/minute; resets on restart.
