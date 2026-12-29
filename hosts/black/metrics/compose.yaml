@@ -23,11 +23,15 @@ x-otelcol-image: &otelcol-image
   # opentelemetry-collector-contrib 0.166.0 (2026-11-25), by digest.
   image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
 
+x-nginx-image: &nginx-image
+  # nginx in front of Convex's /metrics and of the Docker socket.
+  image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+
 services:
   # Makes Convex's /metrics readable for the collector (rewrite.conf). Reached
   # only by the collector, on this project's own network.
   rewrite:
-    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    <<: *nginx-image
     restart: unless-stopped
     logging: *logging
     oom_score_adj: 1000
@@ -47,7 +51,7 @@ services:
   # (docker-api.conf). The socket is root:docker 0660, so nginx runs as the
   # image's nginx user with the host's docker group, never as root.
   docker-api:
-    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    <<: *nginx-image
     restart: unless-stopped
     logging: *logging
     oom_score_adj: 1000
