@@ -39,7 +39,9 @@
     };
     # June production target; development and generated hosts stay protected.
     june = {
-      hosts = ["june.convex.modusservice.com" "june-http.convex.modusservice.com" "apis.junepartner.com"];
+      # mcp.junepartner.com: June's MCP server, its discovery requests answered
+      # by mcp-discovery.nix.
+      hosts = ["june.convex.modusservice.com" "june-http.convex.modusservice.com" "apis.junepartner.com" "mcp.junepartner.com"];
       convex = ["june-prod"];
     };
   };
