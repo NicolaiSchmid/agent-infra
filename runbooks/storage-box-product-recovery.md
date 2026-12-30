@@ -481,13 +481,15 @@ usage metadata with no Kanzlei content (see the TOMs). The rules below apply to 
 deployment. All of them run in `convex-NAME-backup` on Black (`hosts/black/convex.nix`)
 after each successful export.
 
-- Garage `NAME-backups/daily`: the local copy of every backup ZIP, kept as long as
-  the off-host copy. ZIPs older than 30 days are deleted; the newest is always kept.
-  This is a convenience copy, not off-host recovery. At june-prod's current size
-  (about 240 MB a day) it needs about 7 GB.
+- Garage `NAME-backups/daily`: the local copy of the last week's backup ZIPs. ZIPs
+  older than 7 days are deleted; the newest is always kept. This is a convenience
+  copy, not off-host recovery. Until 2026-12-30 it was kept 30 days like the
+  off-host copy; at june-prod's size then (about 1.6 GB a day) that held 31 GB and,
+  with the exports below, left black under 10 GB free.
 - Garage `NAME-exports`: Convex's own export objects. Each one is the same ZIP as the
-  daily backup. They are deleted after 14 days. On 2026-11-19 nothing had removed
-  them; june-prod held 31, with full production exports from 2026-11-03.
+  daily backup. They are deleted after one day (14 days until 2026-12-30). On
+  2026-11-19 nothing had removed them; june-prod held 31, with full production
+  exports from 2026-11-03.
 - Garage `NAME-snapshot-imports`: upload files of finished snapshot imports, deleted
   after 14 days. On 2026-11-19 this was june-prod's 214 MB production migration
   snapshot (2026-11-03) and june-dev's three test fixtures (2026-10-30).
